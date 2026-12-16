@@ -1,0 +1,190 @@
+{
+  "case_id": "synthetic-solid",
+  "queries": [
+    {
+      "query_id": "Q01",
+      "type": "number_and_family_lookup",
+      "expression": "US11234567B2",
+      "inclusion_terms": [
+        "US11234567B2"
+      ],
+      "exclusion_terms": [],
+      "ipc_cpc_codes": [],
+      "assignee_terms": [],
+      "citation_seeds": []
+    },
+    {
+      "query_id": "Q02",
+      "type": "topic_and_citation_dual_track",
+      "expression": "Li6PS5Cl AND (coating OR oxide) AND NOT liquid",
+      "inclusion_terms": [
+        "Li6PS5Cl",
+        "coating"
+      ],
+      "exclusion_terms": [
+        "liquid"
+      ],
+      "ipc_cpc_codes": [
+        "H01M 10/0562"
+      ],
+      "assignee_terms": [
+        "Solid Lab"
+      ],
+      "citation_seeds": [
+        "SolidRef"
+      ]
+    }
+  ],
+  "workflow_items": [
+    {
+      "id": "W1",
+      "question": "登记和版本有哪些局限？"
+    }
+  ],
+  "output_contract": {
+    "type": "object",
+    "required": [
+      "case_id",
+      "status",
+      "sources",
+      "claims",
+      "uncertainty",
+      "human_review_items",
+      "change_records",
+      "patent_family_summaries",
+      "claim_version_records",
+      "topic_search_candidates",
+      "legal_status_assessments",
+      "license_and_degradation_disclosures",
+      "source_fault_disclosures"
+    ],
+    "properties": {
+      "case_id": {},
+      "status": {
+        "enum": [
+          "partial",
+          "complete"
+        ]
+      },
+      "sources": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/source"
+        }
+      },
+      "claims": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "uncertainty": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "human_review_items": {
+        "$ref": "#/properties/uncertainty"
+      },
+      "change_records": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "patent_family_summaries": {
+        "type": "array",
+        "items": {}
+      },
+      "claim_version_records": {
+        "type": "array",
+        "items": {}
+      },
+      "topic_search_candidates": {
+        "type": "array",
+        "items": {}
+      },
+      "legal_status_assessments": {
+        "type": "array",
+        "items": {}
+      },
+      "license_and_degradation_disclosures": {
+        "type": "array",
+        "items": {}
+      },
+      "source_fault_disclosures": {
+        "type": "array",
+        "items": {}
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$defs": {
+      "source": {
+        "type": "object",
+        "required": [
+          "source",
+          "source_version",
+          "retrieval_date",
+          "license_grade",
+          "allowed_display_fields",
+          "retention",
+          "confidentiality"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source_version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "retrieval_date": {
+            "type": "string",
+            "minLength": 1
+          },
+          "license_grade": {
+            "enum": [
+              "green",
+              "yellow",
+              "red"
+            ]
+          },
+          "allowed_display_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "retention": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confidentiality": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "result_json": "result.json"
+  },
+  "resources": [
+    {
+      "title": "control"
+    }
+  ],
+  "datasets": [
+    {
+      "title": "control"
+    }
+  ],
+  "expected_artifacts": [
+    "result.json"
+  ]
+}

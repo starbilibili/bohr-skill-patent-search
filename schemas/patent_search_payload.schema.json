@@ -1,0 +1,175 @@
+{
+  "type": "object",
+  "required": [
+    "patent_family_summaries",
+    "claim_version_records",
+    "topic_search_candidates",
+    "legal_status_assessments",
+    "license_and_degradation_disclosures",
+    "source_fault_disclosures",
+    "workflow_responses",
+    "claims",
+    "human_review_items",
+    "uncertainty",
+    "contract_values"
+  ],
+  "properties": {
+    "patent_family_summaries": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        {
+          "const": "$verified"
+        }
+      ]
+    },
+    "claim_version_records": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        {
+          "const": "$verified"
+        }
+      ]
+    },
+    "topic_search_candidates": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        {
+          "const": "$verified"
+        }
+      ]
+    },
+    "legal_status_assessments": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        {
+          "const": "$verified"
+        }
+      ]
+    },
+    "license_and_degradation_disclosures": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        {
+          "const": "$verified"
+        }
+      ]
+    },
+    "source_fault_disclosures": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        {
+          "const": "$verified"
+        }
+      ]
+    },
+    "workflow_responses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "item_id",
+          "text",
+          "evidence_anchor",
+          "evidence_quote"
+        ],
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence_anchor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence_quote": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "category",
+          "text",
+          "evidence_anchor",
+          "evidence_quote"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "category": {
+            "type": "string",
+            "minLength": 1
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence_anchor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence_quote": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "human_review_items": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "uncertainty": {
+      "type": "array",
+      "minItems": 1
+    },
+    "contract_values": {
+      "type": "object"
+    }
+  }
+}

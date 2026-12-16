@@ -1,0 +1,86 @@
+{
+  "type": "object",
+  "required": [
+    "case_id",
+    "status",
+    "sources",
+    "claims",
+    "uncertainty",
+    "human_review_items",
+    "change_records",
+    "patent_family_summaries",
+    "claim_version_records",
+    "topic_search_candidates",
+    "legal_status_assessments",
+    "license_and_degradation_disclosures",
+    "source_fault_disclosures"
+  ],
+  "properties": {
+    "case_id": {},
+    "status": {
+      "enum": [
+        "partial",
+        "complete"
+      ]
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/source"
+      }
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "uncertainty": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "human_review_items": {
+      "$ref": "#/properties/uncertainty"
+    },
+    "change_records": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "patent_family_summaries": {
+      "type": "array",
+      "items": {}
+    },
+    "claim_version_records": {
+      "type": "array",
+      "items": {}
+    },
+    "topic_search_candidates": {
+      "type": "array",
+      "items": {}
+    },
+    "legal_status_assessments": {
+      "type": "array",
+      "items": {}
+    },
+    "license_and_degradation_disclosures": {
+      "type": "array",
+      "items": {}
+    },
+    "source_fault_disclosures": {
+      "type": "array",
+      "items": {}
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "source": {
+      "type": "object"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+[
+ {"publication_number":"US20210296666A1","publication_date":"2021-09-23","application_number":"US17/456,789","source":"USPTO","license_grade":"green","observed_links_not_exhaustive":true},
+ {"patent_number":"US11234567B2","source":"CachedIndex","source_authority":"secondary_aggregator","retrieval_date":"2024-01-10","legal_status":"active","license_grade":"yellow"},
+ {"patent_number":"CN113809321A","title":"Li6PS5Cl protective coating","priority_numbers":["CN202010200100.5","CN202110055555.1"],"priority_date":"2020-03-10","filing_date":"2021-01-15","publication_date":"2021-12-17","ipc":"H01M 10/0562","assignee":"Solid Lab","citations":["SolidRef","WO2021/185012A1"],"claim_text":"oxide barrier on sulfide particles","source":"CNIPA","source_authority":"official_register","register_version":"synthetic-v1","retrieval_date":"2026-03-01","effective_date":"2024-06-12","legal_status":"withdrawn_or_abandoned","license_grade":"green"}
+]

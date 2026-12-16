@@ -1,0 +1,154 @@
+{
+  "type": "object",
+  "required": [
+    "queries",
+    "dual_track_dialect_mappings",
+    "family_policy",
+    "date_field_isolation",
+    "source_license_grades",
+    "non_overreach_locks",
+    "as_of"
+  ],
+  "properties": {
+    "queries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "query_id",
+          "type",
+          "expression",
+          "inclusion_terms",
+          "exclusion_terms",
+          "ipc_cpc_codes",
+          "assignee_terms",
+          "citation_seeds"
+        ],
+        "properties": {
+          "query_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "enum": [
+              "number_and_family_lookup",
+              "topic_and_citation_dual_track",
+              "legal_status_check",
+              "scientific_comparison"
+            ]
+          },
+          "expression": {
+            "type": "string",
+            "minLength": 1
+          },
+          "inclusion_terms": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "exclusion_terms": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "ipc_cpc_codes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "assignee_terms": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "citation_seeds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "dual_track_dialect_mappings": {
+      "type": "object"
+    },
+    "family_policy": {
+      "type": "object"
+    },
+    "date_field_isolation": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "source_license_grades": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "source",
+          "source_version",
+          "retrieval_date",
+          "license_grade",
+          "allowed_display_fields",
+          "retention",
+          "confidentiality"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source_version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "retrieval_date": {
+            "type": "string",
+            "minLength": 1
+          },
+          "license_grade": {
+            "enum": [
+              "green",
+              "yellow",
+              "red"
+            ]
+          },
+          "allowed_display_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "retention": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confidentiality": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "non_overreach_locks": {
+      "type": "object"
+    },
+    "as_of": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

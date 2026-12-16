@@ -1,0 +1,4 @@
+{"message":{"items":[
+ {"title":["Li6PS5Cl coating stability"],"author":[{"family":"Zhang","given":"L."}],"issued":{"date-parts":[[2024,2]]},"DOI":"10.5555/synthetic.24","abstract":"In 2023 we tested coatings. Since 2020 the data show non-significant stability gain (p = 0.14).","references":["SolidRef"],"isWithdrawn":false,"status":"published","license_grade":"green","source":"Crossref"},
+ {"title":"Liquid carbonate electrolyte","abstract":"Liquid electrolyte only","pmid":"123456","status":"success","source":"Crossref","license_grade":"green"}
+]}}

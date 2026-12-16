@@ -1,0 +1,118 @@
+{
+  "number": "(?<![A-Za-z])([A-Z]{2})[ \\t-]*(\\d(?:[ ,./-]?\\d){3,14}(?:\\.X)?)[ \\t]*([ABCEUYSD]\\d?)?(?![A-Za-z0-9])",
+  "kind_codes": {
+    "A": "publication",
+    "A1": "publication",
+    "A2": "publication",
+    "A3": "publication",
+    "B": "grant",
+    "B1": "grant",
+    "B2": "grant",
+    "C": "grant",
+    "C1": "grant",
+    "C2": "grant",
+    "E": "grant",
+    "U": "utility",
+    "U1": "utility",
+    "Y": "utility",
+    "S": "design",
+    "D": "design",
+    "S1": "design"
+  },
+  "dates": [
+    "priority_date",
+    "filing_date",
+    "publication_date",
+    "grant_date"
+  ],
+  "family_policy": {
+    "simple": "equal_nonempty_priorities",
+    "extended": "connected_priority_or_direct_link",
+    "scope": "observed_local_links_only"
+  },
+  "registers": {
+    "US": "USPTO",
+    "EP": "EPO",
+    "CN": "CNIPA",
+    "WO": "WIPO",
+    "JP": "JPO",
+    "KR": "KIPO",
+    "DE": "DPMA",
+    "GB": "UKIPO",
+    "FR": "INPI",
+    "IN": "IPO India",
+    "AU": "IP Australia",
+    "CA": "CIPO"
+  },
+  "license_actions": {
+    "green": "authorized_excerpt",
+    "yellow": "allowed_fields_only",
+    "red": "red_restricted_boundary_only"
+  },
+  "dialects": {
+    "patent": [
+      "TI/AB/CLM",
+      "IPC/CPC",
+      "PA/AE",
+      "PRD/APD/PBD/GRD",
+      "CTD/CTG"
+    ],
+    "paper": [
+      "TI/AB/KW",
+      "SUBJ",
+      "AU/AFF",
+      "PY/IDAT",
+      "DOI/PMID/arXiv/reference[]"
+    ]
+  },
+  "locks": [
+    "no_patent_drafting",
+    "no_infringement_determination",
+    "no_fto_conclusion",
+    "no_patent_valuation",
+    "does_not_replace_patent_attorney_or_legal_opinion",
+    "no_paywall_bypass_or_unauthorized_scraping",
+    "no_exhaustive_global_novelty_claim"
+  ],
+  "register_aliases": {
+    "US": [
+      "USPTO Patent Center",
+      "USPTO PAIR",
+      "USPTO Public PAIR"
+    ],
+    "CN": [
+      "CNIPA Patent Search",
+      "国家知识产权局"
+    ],
+    "WO": [
+      "WIPO PATENTSCOPE",
+      "PATENTSCOPE"
+    ],
+    "EP": [
+      "European Patent Register",
+      "EPO OPS/Register",
+      "EPO European Patent Register"
+    ],
+    "JP": [
+      "J-PlatPat",
+      "JPO J-PlatPat"
+    ],
+    "KR": [
+      "KIPRIS",
+      "KIPO KIPRIS"
+    ],
+    "DE": [
+      "DPMAregister",
+      "DPMA Register"
+    ],
+    "GB": [
+      "UK IPO",
+      "UKIPO Ipsum",
+      "UK IPO Register"
+    ],
+    "FR": [
+      "INPI France",
+      "INPI Register"
+    ]
+  }
+}

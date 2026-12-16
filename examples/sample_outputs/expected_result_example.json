@@ -1,0 +1,14 @@
+{
+  "_example_notice": "ILLUSTRATIVE_SYNTHETIC_EXAMPLE_ONLY",
+  "case_id": "synthetic-solid",
+  "status": "partial",
+  "conservation_summary": {
+    "total_raw_records": 9,
+    "total_canonical_entities": 6,
+    "included_patents_count": 3,
+    "included_papers_count": 1,
+    "excluded_out_of_scope_count": 1,
+    "red_blocked_unscreenable_count": 1
+  },
+  "uncertainty": ["观察范围有限，未覆盖实时登记与受限内容。"]
+}

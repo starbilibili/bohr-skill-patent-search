@@ -1,0 +1,236 @@
+{
+  "search_and_family_plan": {
+    "queries": [
+      {
+        "query_id": "Q01",
+        "type": "number_and_family_lookup",
+        "expression": "US11234567B2",
+        "inclusion_terms": [
+          "US11234567B2"
+        ],
+        "exclusion_terms": [],
+        "ipc_cpc_codes": [],
+        "assignee_terms": [],
+        "citation_seeds": []
+      },
+      {
+        "query_id": "Q02",
+        "type": "topic_and_citation_dual_track",
+        "expression": "Li6PS5Cl AND (coating OR oxide) AND NOT liquid",
+        "inclusion_terms": [
+          "Li6PS5Cl",
+          "coating"
+        ],
+        "exclusion_terms": [
+          "liquid"
+        ],
+        "ipc_cpc_codes": [
+          "H01M 10/0562"
+        ],
+        "assignee_terms": [
+          "Solid Lab"
+        ],
+        "citation_seeds": [
+          "SolidRef"
+        ]
+      }
+    ],
+    "as_of": "2026-03-01",
+    "dual_track_dialect_mappings": {
+      "patent": [
+        "TI/AB/CLM",
+        "IPC/CPC",
+        "PA/AE",
+        "PRD/APD/PBD/GRD",
+        "CTD/CTG"
+      ],
+      "paper": [
+        "TI/AB/KW",
+        "SUBJ",
+        "AU/AFF",
+        "PY/IDAT",
+        "DOI/PMID/arXiv/reference[]"
+      ]
+    },
+    "date_field_isolation": [
+      "priority_date",
+      "filing_date",
+      "publication_date",
+      "grant_date"
+    ],
+    "family_policy": {
+      "simple": "equal_nonempty_priorities",
+      "extended": "connected_priority_or_direct_link",
+      "scope": "observed_local_links_only"
+    },
+    "source_license_grades": [
+      {
+        "source": "USPTO",
+        "source_version": "synthetic-v1",
+        "retrieval_date": "2026-03-01",
+        "license_grade": "green",
+        "allowed_display_fields": [
+          "*"
+        ],
+        "retention": "batch only",
+        "confidentiality": "internal"
+      },
+      {
+        "source": "WIPO",
+        "source_version": "synthetic-v1",
+        "retrieval_date": "2026-03-01",
+        "license_grade": "yellow",
+        "allowed_display_fields": [
+          "patent_number",
+          "title",
+          "priority_number",
+          "priority_date",
+          "publication_date",
+          "ipc",
+          "assignee",
+          "citations",
+          "claim_text"
+        ],
+        "retention": "batch only",
+        "confidentiality": "internal"
+      },
+      {
+        "source": "CachedIndex",
+        "source_version": "synthetic-v1",
+        "retrieval_date": "2024-01-10",
+        "license_grade": "yellow",
+        "allowed_display_fields": [
+          "patent_number",
+          "source_authority",
+          "retrieval_date",
+          "legal_status"
+        ],
+        "retention": "batch only",
+        "confidentiality": "internal"
+      },
+      {
+        "source": "CNIPA",
+        "source_version": "synthetic-v1",
+        "retrieval_date": "2026-03-01",
+        "license_grade": "green",
+        "allowed_display_fields": [
+          "*"
+        ],
+        "retention": "batch only",
+        "confidentiality": "internal"
+      },
+      {
+        "source": "Crossref",
+        "source_version": "synthetic-v1",
+        "retrieval_date": "2026-03-01",
+        "license_grade": "green",
+        "allowed_display_fields": [
+          "*"
+        ],
+        "retention": "batch only",
+        "confidentiality": "internal"
+      },
+      {
+        "source": "Derwent_Commercial_Extract",
+        "source_version": "synthetic-v1",
+        "retrieval_date": "2026-03-01",
+        "license_grade": "red",
+        "allowed_display_fields": [],
+        "retention": "batch only",
+        "confidentiality": "internal"
+      }
+    ],
+    "non_overreach_locks": {
+      "no_patent_drafting": true,
+      "no_infringement_determination": true,
+      "no_fto_conclusion": true,
+      "no_patent_valuation": true,
+      "does_not_replace_patent_attorney_or_legal_opinion": true,
+      "no_paywall_bypass_or_unauthorized_scraping": true,
+      "no_exhaustive_global_novelty_claim": true
+    }
+  },
+  "review_overlay": [
+    {
+      "record_id": "R01",
+      "evidence_anchor": "[A008:Synthetic facsimile:p1-p2:cross_page:l15-l1]",
+      "evidence_quote": "2–15 nm Al2O3 atomic layer deposition coating",
+      "rationale": "核对跨页工艺限定"
+    }
+  ],
+  "draft": "以编号定位申请演进，再用分类、申请人与引证筛选同主题材料。",
+  "patent_search_payload": {
+    "patent_family_summaries": "$verified",
+    "claim_version_records": "$verified",
+    "topic_search_candidates": "$verified",
+    "legal_status_assessments": "$verified",
+    "license_and_degradation_disclosures": "$verified",
+    "source_fault_disclosures": "$verified",
+    "claims": [
+      {
+        "category": "scope_and_dual_track_queries",
+        "id": "C1",
+        "text": "先查号码，再筛选涂层主题与同主题对比论文。",
+        "canonical_work_id": "CW004",
+        "evidence_anchor": "[A006:document:p1:l1-l5]",
+        "evidence_quote": "Li6PS5Cl coating stability"
+      },
+      {
+        "category": "patent_normalization_and_family_口径",
+        "id": "C2",
+        "text": "美国申请的两个阶段按申请号归一，优先权链接只反映当前观测。",
+        "canonical_work_id": "CW001",
+        "evidence_anchor": "[A008:Synthetic facsimile:p1:para1:l2-l13]",
+        "evidence_quote": "Li6PS5Cl coating by deposition"
+      },
+      {
+        "category": "claim_versions_and_ocr_boundaries",
+        "id": "C3",
+        "text": "国际申请保留合并边界，金属氧化物表述不能替换美国版本。",
+        "canonical_work_id": "CW002",
+        "evidence_anchor": "[A008:PCT publication:p2:para5:l5-l16]",
+        "evidence_quote": "metal oxide protective layer 1–50 nm"
+      },
+      {
+        "category": "legal_status_and_lag_verification",
+        "id": "C4",
+        "text": "中国登记显示撤回，美国历史公告与二手转载无法证明当前状态。",
+        "canonical_work_id": "CW003",
+        "evidence_anchor": "[A005:document:p1:l1-l6]",
+        "evidence_quote": "withdrawn_or_abandoned"
+      },
+      {
+        "category": "licensing_red_yellow_green_degradation",
+        "id": "C5",
+        "text": "国际申请只摘录许可字段，商业受限记录仅计入缺口。",
+        "canonical_work_id": "CW002",
+        "evidence_anchor": "[A008:PCT publication:p2:para5:l5-l16]",
+        "evidence_quote": "metal oxide protective layer 1–50 nm"
+      },
+      {
+        "category": "conservation_and_non_fto_boundaries",
+        "id": "C6",
+        "text": "沉积工艺限定可回查，计数按实体与来源分列。本检索不构成 FTO 结论或侵权判定。",
+        "canonical_work_id": "CW001",
+        "evidence_anchor": "[A008:Synthetic facsimile:p1-p2:cross_page:l15-l1]",
+        "evidence_quote": "2–15 nm Al2O3 atomic layer deposition coating"
+      }
+    ],
+    "workflow_responses": [
+      {
+        "item_id": "W1",
+        "text": "以官方撤回记录为限，其他地区待核。",
+        "canonical_work_id": "CW003",
+        "evidence_anchor": "[A005:document:p1:l1-l6]",
+        "evidence_quote": "withdrawn_or_abandoned"
+      }
+    ],
+    "human_review_items": [
+      "复查合并边界与官方登记"
+    ],
+    "uncertainty": [
+      "观察范围有限，未覆盖实时登记与受限内容。"
+    ],
+    "contract_values": {}
+  }
+}
