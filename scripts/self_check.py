@@ -22,7 +22,7 @@ def package(root):
     for p in files:
         require(
             p.name in ("LICENSE", "GITHUB_URL.txt")
-            or p.suffix in ".json .yaml .py .md .csv .bib .ris".split(),
+            or p.suffix in ".json .yaml .py .md .csv .bib".split(),
             "extension",
         )
         b = p.read_bytes()
@@ -39,14 +39,12 @@ def package(root):
     if u.is_file():
         parts = u.read_text().strip().splitlines()
         require(
-            1 <= len(parts) <= 2
+            len(parts) == 1
             and re.fullmatch(
                 r"https://github\.com/[\w.-]+/[\w.-]+(?:/[\w./%-]+)?", parts[0]
             ),
             "invalid GitHub URL",
         )
-        if len(parts) == 2:
-            safe(parts[1])
     skill = (root / "SKILL.md").read_text()
     require(
         175 <= len(skill.splitlines()) <= 195 and len(skill.encode()) < 6000,

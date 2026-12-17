@@ -1,0 +1,9 @@
+{
+  "patent_number": "JP2022112233A",
+  "title": "Restricted synthetic record",
+  "abstract": "RESTRICTED_CANARY",
+  "source": "Derwent_Commercial_Extract",
+  "license_grade": "red",
+  "paywall": true,
+  "import_state": "HTTP 429 recovered"
+}
