@@ -294,6 +294,7 @@ def domain_execute(ctx, plan, acc, resume_from=None, stdlib_only=False, review_o
         ("query_audit", lambda: call("patent_query_and_dialect_auditor", w, "--plan", plan_path)),
         ("verify", lambda: call(
             "legal_status_and_evidence_verifier", w,
+            "--skip-rollback",
             *(["--review-overlay", review_overlay] if review_overlay else []),
             stdlib=stdlib_only,
         )),
@@ -395,7 +396,7 @@ def build_cli():
     common(ins, case_path=False)
     for k in (
         "summary list families claims tables legal licenses ref-graph faults queries "
-        "include-references contract state task case"
+        "include-references contract state task case digest brief"
     ).split():
         ins.add_argument("--" + k, action="store_true")
     for k in ("doc", "record", "search", "regex", "cursor"):
@@ -471,6 +472,33 @@ def do_inspect(ctx, args):
         schema, notes = contract(ctx.load_case())
         bounded_print({"output_contract": schema, "notes": notes})
         return 0
+    if args.brief:
+        bp = ctx.output_dir / "final_reply_brief.md"
+        if not bp.is_file():
+            bounded_print({"brief_present": False, "note": "final_reply_brief.md not yet generated in $O."})
+            return 0
+        page = paginate_items(
+            readable(bp).read_text().splitlines(), offset=args.offset, limit=args.limit, max_chars=cap,
+            cursor=args.cursor, search=args.search, regex=bool(args.regex),
+            cmd_prefix=f'{entry_cmd(ctx)} inspect --work "$W" --brief',
+        )
+        print(page["rendered"])
+        return 0
+    if args.digest:
+        dp = ctx.work_dir / "patent_digest.md"
+        if not dp.is_file():
+            bounded_print({"digest_present": False, "note": "patent_digest.md not yet generated; run inventory first."})
+            if not args.doc:
+                return 0
+        else:
+            page = paginate_items(
+                readable(dp).read_text().splitlines(), offset=args.offset, limit=args.limit, max_chars=cap,
+                cursor=args.cursor, search=args.search, regex=bool(args.regex),
+                cmd_prefix=f'{entry_cmd(ctx)} inspect --work "$W" --digest',
+            )
+            print(page["rendered"])
+            if not args.doc:
+                return 0
     if args.task or args.case:
         path = ctx.task_path if args.task else ctx.case_path
         if args.task and (not path or not path.is_file()):
@@ -485,6 +513,42 @@ def do_inspect(ctx, args):
         )
         print(page["rendered"])
         return 0
+    if args.doc and not any((
+        args.summary, args.list, args.families, args.claims, args.tables, args.legal,
+        args.licenses, args.ref_graph, args.faults, args.queries, args.record
+    )):
+        inv_path = ctx.work_dir / "patent_inventory.json"
+        assets = load(inv_path).get("assets", []) if inv_path.is_file() else []
+        asset_ids = {a["asset_id"] for a in assets}
+        if args.doc not in asset_ids:
+            by_rel = [a for a in assets if a.get("relpath") == args.doc or Path(a.get("relpath", "")).name == args.doc]
+            if by_rel:
+                if any(a.get("restricted") for a in by_rel):
+                    bounded_print({"doc": args.doc, "restricted": True, "items": [], "reason": "red_restricted_asset"})
+                    return 0
+                args.doc = by_rel[0]["asset_id"]
+            else:
+                doc_rel = Path(args.doc)
+                cand = None
+                if doc_rel.is_absolute():
+                    res_p = doc_rel.resolve()
+                    if (res_p.is_relative_to(ctx.work_dir.resolve()) or res_p.is_relative_to(ctx.output_dir.resolve())) and not doc_rel.is_symlink() and res_p.is_file():
+                        cand = res_p
+                else:
+                    for base_dir in (ctx.work_dir, ctx.output_dir):
+                        p_try = (base_dir / doc_rel).resolve()
+                        if p_try.is_relative_to(base_dir.resolve()) and not p_try.is_symlink() and p_try.is_file():
+                            cand = p_try
+                            break
+                if cand is not None:
+                    doc_lim = max(args.limit, 120) if args.limit == 20 else args.limit
+                    page = paginate_items(
+                        readable(cand).read_text().splitlines(), offset=args.offset, limit=doc_lim, max_chars=cap,
+                        cursor=args.cursor, search=args.search, regex=bool(args.regex),
+                        cmd_prefix=f'{entry_cmd(ctx)} inspect --work "$W" --doc {args.doc}',
+                    )
+                    print(page["rendered"])
+                    return 0
     if args.summary:
         inv = load(ctx.work_dir / "patent_inventory.json")
         items = [

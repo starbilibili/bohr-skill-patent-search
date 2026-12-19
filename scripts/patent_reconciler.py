@@ -7,8 +7,9 @@ LABELS = "原始记录|原始条目 规范实体|实体 合并去重|合并|去�
 
 
 def verify_patent_numbers(value, counts, quotes=()):
+    sorted_quotes = sorted(set(quotes), key=len, reverse=True)
     for s in prose(value):
-        for q in sorted(set(quotes), key=len, reverse=True):
+        for q in sorted_quotes:
             if len(q) >= 6 or re.search(r"(?:总计|总数|合计)\s*\d", q):
                 s = s.replace(q, " ")
 
@@ -41,9 +42,23 @@ def verify_patent_numbers(value, counts, quotes=()):
             )
             s = re.sub(metric + sep + number, check, s, flags=re.I)
             s = re.sub(
-                r"(?:总计|合计|全批次共)" + sep + number + r"\s*(?:件|篇|个|条)?\s*" + label,
+                r"(?:总计|合计|全批次共|本批次共|共计)" + sep + number + r"\s*(?:件|篇|个|条)?\s*" + label,
                 check, s,
             )
+            s = re.sub(
+                r"(?:共有|共)" + sep + number + r"\s*(?:件|篇|个|条)?\s*" + label + r"(?!\s*(?:未核|未知|状态|待核|已撤|被排|缺|受限|冲突|无))",
+                check, s,
+            )
+            if k in ("included_patents_count", "included_papers_count"):
+                en_noun = "patents?" if k == "included_patents_count" else "papers?"
+                s = re.sub(
+                    r"(?:(?:a|in)\s+)?total(?:\s+of)?\s+(\d+)\s*" + en_noun + r"\b",
+                    check, s, flags=re.I,
+                )
+                s = re.sub(
+                    r"\b(\d+)\s*" + en_noun + r"\s+(?:included\s+)?in\s+total\b",
+                    check, s, flags=re.I,
+                )
             if k in ("included_patents_count", "included_papers_count"):
                 noun = "专利" if k == "included_patents_count" else "(?:论文|文献)"
                 s = re.sub(
@@ -134,7 +149,9 @@ def bind(item, data, v):
 def guard_disclosure(value, inv, data):
     # Compare authored content to restricted fields before any export.
     content = normalize(dump(value))
+    content_alnum = re.sub(r"[^a-z0-9]", "", content)
     allowed = {r["raw_record_id"]: r for r in data["records"]}
+    num_fields = {"patent_number", "publication_number", "grant_number", "application_number"}
     for raw in inv["records"]:
         public = allowed[raw["raw_record_id"]]
         for field in (
@@ -147,6 +164,8 @@ def guard_disclosure(value, inv, data):
             "patent_number",
             "publication_number",
             "grant_number",
+            "doi",
+            "DOI",
         ):
             if field in public:
                 continue
@@ -154,6 +173,24 @@ def guard_disclosure(value, inv, data):
                 fragment = normalize(txt(v))
                 if len(fragment) >= 5:
                     require(fragment not in content, "restricted field " + field)
+                if field in num_fields:
+                    ck = re.sub(r"[^a-z0-9]", "", fragment)
+                    if len(ck) >= 8:
+                        require(ck not in content_alnum, "restricted field " + field)
+                elif len(fragment) >= 28:
+                    for part in re.split(r"[.;:!?。；！？\n]+", fragment):
+                        part = part.strip()
+                        if len(part) >= 24:
+                            require(part not in content, "restricted field " + field)
+                    words = fragment.split()
+                    if len(words) >= 5:
+                        for wi in range(len(words) - 4):
+                            win = " ".join(words[wi : wi + 5])
+                            if len(win) >= 24:
+                                require(win not in content, "restricted field " + field)
+                    elif len(fragment) >= 28:
+                        for ci in range(0, len(fragment) - 23, 12):
+                            require(fragment[ci : ci + 24] not in content, "restricted field " + field)
 
 
 def check_assertions(value, v):

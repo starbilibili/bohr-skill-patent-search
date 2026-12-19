@@ -313,13 +313,25 @@ def leaves_references(title, line):
 
 
 def normalize(s, join=False):
-    s = (
+    cache = getattr(normalize, "_cache", None)
+    if cache is None:
+        cache = normalize._cache = {}
+    if isinstance(s, str) and len(s) <= 16000:
+        hit = cache.get((s, join))
+        if hit is not None:
+            return hit
+    t = (
         unicodedata.normalize("NFKC", s)
         .translate(str.maketrans("–—−‐‑“”’‘", '-----""' + "''"))
         .replace("\xad", "")
     )
-    s = re.sub(r"(?<=\w)-[ \t]*\r?\n\s*(?=\w)", "\ue000", s)
-    return " ".join(s.replace("\ue000", "" if join else "-").split()).casefold()
+    t = re.sub(r"(?<=\w)-[ \t]*\r?\n\s*(?=\w)", "\ue000", t)
+    out = " ".join(t.replace("\ue000", "" if join else "-").split()).casefold()
+    if isinstance(s, str) and len(s) <= 16000:
+        if len(cache) >= 4096:
+            cache.clear()
+        cache[(s, join)] = out
+    return out
 
 
 def quote_in_text(quote, text):
@@ -1492,6 +1504,8 @@ def truth(x):
 
 
 def date_ok(x):
+    if not isinstance(x, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", x):
+        return None
     try:
         return datetime.date.fromisoformat(x)
     except (ValueError, TypeError):

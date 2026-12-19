@@ -11,48 +11,73 @@ def legal(rs, work, plan):
     observed = []
     verified = []
     states = set()
+    all_obs = []
+    neg_rx = re.compile(
+        r"(?i)\b(?:not|no|never)\s+(?:invalidated|expired|lapsed|rejected|withdrawn|abandoned|revoked|cancelled|lapse)\b|未失效|未被驳回|未届满|未撤回|尚未放弃"
+    )
+    status_map = {
+        "patented case": "granted_active_verified",
+        "granted - active": "granted_active_verified",
+        "granted - in force": "granted_active_verified",
+        "active - reinstated": "granted_active_verified",
+        "有效": "granted_active_verified",
+        "revoked": "rejected_or_invalidated",
+        "annulled": "rejected_or_invalidated",
+        "ceased": "granted_lapsed_or_expired",
+        "expired - fee related": "granted_lapsed_or_expired",
+        "lapsed - fee unpaid": "granted_lapsed_or_expired",
+        "active": "granted_active_verified",
+        "granted": "granted_active_verified",
+        "expired": "granted_lapsed_or_expired",
+        "lapsed": "granted_lapsed_or_expired",
+        "pending": "application_pending",
+        "published application": "application_pending",
+        "under examination": "application_pending",
+        "withdrawn": "withdrawn_or_abandoned",
+        "deemed withdrawn": "withdrawn_or_abandoned",
+        "abandoned": "withdrawn_or_abandoned",
+        "rejected": "rejected_or_invalidated",
+        "invalidated": "rejected_or_invalidated",
+    }
+    valid_statuses = {
+        "granted_active_verified",
+        "granted_lapsed_or_expired",
+        "application_pending",
+        "withdrawn_or_abandoned",
+        "rejected_or_invalidated",
+    }
     for r in rs:
-        state = txt(r.get("legal_status") or r.get("current_status")).strip().lower()
+        raw_state = txt(r.get("legal_status") or r.get("current_status")).strip()
+        state = raw_state.lower()
         if not state:
             continue
-        if re.search(
-            r"(?i)\b(?:not|no|never)\s+(?:invalidated|expired|lapsed|rejected|lapse)\b|未失效|未被驳回",
-            state,
-        ):
+        if neg_rx.search(state):
             observed.append(
                 dict(
                     source=r["source"],
                     status="negated event only",
+                    note=raw_state,
                     retrieval_date=r.get("retrieval_date"),
                 )
             )
-            continue
+            state = re.sub(r"^[,;\s]+|[,;\s]+$", "", neg_rx.sub("", state)).strip()
+            if not state:
+                continue
         dates = [date_ok(r.get(k)) for k in ("effective_date", "retrieval_date")]
         ref = date_ok(plan.get("as_of"))
         register = RULES["registers"].get(work["jurisdiction"])
-        status = {
-            "patented case": "granted_active_verified",
-            "granted - active": "granted_active_verified",
-            "有效": "granted_active_verified",
-            "revoked": "rejected_or_invalidated",
-            "ceased": "granted_lapsed_or_expired",
-            "active": "granted_active_verified",
-            "granted": "granted_active_verified",
-            "expired": "granted_lapsed_or_expired",
-            "lapsed": "granted_lapsed_or_expired",
-            "pending": "application_pending",
-            "withdrawn": "withdrawn_or_abandoned",
-            "abandoned": "withdrawn_or_abandoned",
-            "rejected": "rejected_or_invalidated",
-            "invalidated": "rejected_or_invalidated",
-        }.get(state, state)
-        if status not in {
-            "granted_active_verified",
-            "granted_lapsed_or_expired",
-            "application_pending",
-            "withdrawn_or_abandoned",
-            "rejected_or_invalidated",
-        }:
+        status = status_map.get(state, state)
+        if status not in valid_statuses:
+            observed.append(
+                dict(
+                    source=r["source"],
+                    raw_record_id=r["raw_record_id"],
+                    status="unmapped_status",
+                    note=raw_state,
+                    retrieval_date=r.get("retrieval_date"),
+                    effective_date=r.get("effective_date"),
+                )
+            )
             continue
         states.add(status)
         observation = dict(
@@ -81,12 +106,42 @@ def legal(rs, work, plan):
                 or work.get("patent_stage") == "grant"
             )
         ):
-            verified.append({**observation, **locate(r, state)})
+            verified.append({**observation, **locate(r, raw_state)})
+            all_obs.append((True, observation))
         else:
             observed.append(observation)
-    status = (
-        CONFLICT if len(states) > 1 else verified[-1]["status"] if verified else UNKNOWN
+            all_obs.append((False, observation))
+    verified.sort(
+        key=lambda o: (
+            o.get("effective_date") or "",
+            o.get("retrieval_date") or "",
+            str(o.get("register_version") or ""),
+        )
     )
+    if verified:
+        latest = verified[-1]
+        latest_eff = latest.get("effective_date") or ""
+        same_day_conflict = any(
+            o["effective_date"] == latest_eff and o["status"] != latest["status"]
+            for o in verified
+        ) or len({
+            o["status"] for o in verified
+            if o["effective_date"] == max(x["effective_date"] for x in verified)
+        }) > 1
+        by_eff = defaultdict(set)
+        for o in verified:
+            by_eff[o["effective_date"]].add(o["status"])
+        if any(len(v) > 1 for v in by_eff.values()):
+            same_day_conflict = True
+        unreconciled = any(
+            (not is_ver)
+            and o["status"] != latest["status"]
+            and ((o.get("effective_date") or o.get("retrieval_date") or "9999-99-99") >= latest_eff)
+            for is_ver, o in all_obs
+        )
+        status = CONFLICT if (same_day_conflict or unreconciled) else latest["status"]
+    else:
+        status = CONFLICT if len(states) > 1 else UNKNOWN
     ok = status not in (CONFLICT, UNKNOWN)
     return dict(
         canonical_work_id=work["canonical_work_id"],
@@ -105,12 +160,23 @@ def legal(rs, work, plan):
 
 
 def numeric_check(s):
-    for m in re.finditer(r"(?i)\bsignificant\b|显著", s):
-        if re.search(TAX["negation"], s[max(0, m.start() - 32) : m.start()], re.I):
+    ns = unicodedata.normalize("NFKC", s)
+    p_rx = re.compile(r"(?i)(?:\bp(?:\s*[- ]?value|\s*值)?|(?<![A-Za-z])p)(?:\s*值)?\s*([=<>≤≥]|<=|>=)\s*(\d*\.?\d+)")
+    all_ps = list(p_rx.finditer(ns))
+    for m in re.finditer(r"(?i)\bsignificant\b|显著", ns):
+        if re.search(TAX["negation"], ns[max(0, m.start() - 32) : m.start()], re.I):
             continue
-        p = re.search(r"\bp\s*=\s*(\d*\.?\d+)", s, re.I)
-        require(not p or Decimal(p[1]) < Decimal("0.05"), "significance conflict")
-    return "verified" if re.search(r"\d", s) else "not_applicable"
+        win_start = max(0, m.start() - 40)
+        win_end = min(len(ns), m.end() + 80)
+        local_ps = [pm for pm in all_ps if win_start <= pm.start() <= win_end]
+        p = min(local_ps, key=lambda pm: abs(pm.start() - m.start())) if local_ps else (all_ps[0] if len(all_ps) == 1 else None)
+        if p:
+            op, val = p[1], Decimal(p[2])
+            if op in ("<", "<=", "≤"):
+                require(val <= Decimal("0.05"), "significance conflict")
+            else:
+                require(val < Decimal("0.05"), "significance conflict")
+    return "verified" if re.search(r"\d", ns) else "not_applicable"
 
 
 def recount(rows, works, events, licenses):
@@ -222,7 +288,11 @@ def verify(data):
                 if field not in ("p", "claims_count") or not value:
                     continue
                 locate(r, value, line["anchor"])
-                number = Decimal(value)
+                val_clean = re.sub(r"^(?:<=|>=|[<>≤≥])\s*", "", str(value).strip())
+                try:
+                    number = Decimal(val_clean)
+                except ArithmeticError as exc:
+                    raise ValueError("invalid numeric metric " + str(value)) from exc
                 require(number.is_finite(), "non-finite metric")
                 if field == "p":
                     require(Decimal(0) <= number <= 1, "invalid p")
@@ -459,10 +529,11 @@ def snapshot(w, overlay):
         }
         if grade == "red":
             # Anonymous identity token, no export of restricted bibliographic fields.
+            is_pat = any(r.get(k) for k in ("patent_number", "publication_number", "grant_number", "application_number"))
             rows.append(
                 {
                     **{k: r[k] for k in base if k in r},
-                    "restricted_track": "patent" if r.get("patent_number") else "paper",
+                    "restricted_track": "patent" if is_pat else "paper",
                 }
             )
             continue
@@ -475,6 +546,28 @@ def snapshot(w, overlay):
             }
             r = clean
         rows.append(r)
+    red_ids = set()
+    public_ids = set()
+    for orig in inv["records"]:
+        if orig.get("corrupt"):
+            continue
+        is_red = src.get(orig.get("source"), {}).get("license_grade") == "red"
+        tgt = red_ids if is_red else public_ids
+        for fk in ("patent_number", "publication_number", "grant_number", "application_number", "doi", "DOI"):
+            for val in many(orig.get(fk)):
+                ck = canonical_key(val, strip_kind=True) if "doi" not in fk.lower() else txt(val).strip().lower()
+                if ck:
+                    tgt.add(ck)
+    red_only = red_ids - public_ids
+    if red_only:
+        for row in rows:
+            for ckey in ("citations", "references", "reference"):
+                if ckey in row and isinstance(row[ckey], list):
+                    row[ckey] = [
+                        c for c in row[ckey]
+                        if canonical_key(c, strip_kind=True) not in red_only
+                        and txt(c).strip().lower() not in red_only
+                    ]
     return strip_private_raw_fields(
         dict(
             records=rows,
@@ -488,12 +581,14 @@ def snapshot(w, overlay):
 def main():
     p = parser("review-overlay")
     p.add_argument("--rollback-verify", action="store_true")
+    p.add_argument("--skip-rollback", action="store_true")
     a = p.parse_args()
     w = a.work
     inv = inventory(w)
     acc = ErrorAccumulator("legal_status_and_evidence_verifier")
-    rb = sect(acc, lambda: rollback(w, inv),
-              hint="Inputs drifted; restore the snapshot inputs or re-run inventory.")
+    if a.rollback_verify or not a.skip_rollback:
+        rb = sect(acc, lambda: rollback(w, inv),
+                  hint="Inputs drifted; restore the snapshot inputs or re-run inventory.")
     if a.rollback_verify:
         if acc.has_errors:
             fail_accumulated(w, acc)
@@ -509,16 +604,20 @@ def main():
                 hint="Fix plan/lock drift before verification.")
     if data is None:
         fail_accumulated(w, acc)
-    for i, edit in enumerate(overlay):
-        sect(
-            acc,
-            lambda e=edit: verify(dict(data, overlay=[e])),
-            path=f"$.overlay[{i}]",
-            hint="Each review needs one authorized target with matching evidence_anchor and evidence_quote.",
-            code="OVERLAY_VALIDATION",
-        )
     v = sect(acc, lambda: verify(data),
              hint="Fix all flagged overlay edits and metric bindings.")
+    if acc.has_errors and overlay:
+        acc_ov = ErrorAccumulator("legal_status_and_evidence_verifier")
+        for i, edit in enumerate(overlay):
+            sect(
+                acc_ov,
+                lambda e=edit: verify(dict(data, overlay=[e])),
+                path=f"$.overlay[{i}]",
+                hint="Each review needs one authorized target with matching evidence_anchor and evidence_quote.",
+                code="OVERLAY_VALIDATION",
+            )
+        if acc_ov.has_errors:
+            fail_accumulated(w, acc_ov)
     if acc.has_errors:
         fail_accumulated(w, acc)
     data["expected_sha256"] = digest(v)

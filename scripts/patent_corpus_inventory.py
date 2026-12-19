@@ -117,11 +117,12 @@ CLAIM_ONE = re.compile(
 def header_number(line):
     # A country code inside ordinary prose is not a bibliographic field.
     label = NUMBER_LABEL.search(line)
-    candidate = line[label.end():] if label else re.sub(r"^\(\s*(?:10|11|19)\s*\)\s*", "", line)
+    inid = bool(re.match(r"^\s*\(\s*(?:10|11|21|45|86|87)\s*\)", line))
+    candidate = line[label.end():] if label else re.sub(r"^\s*\(\s*(?:10|11|19|21|45|86|87)\s*\)\s*", "", line)
     m = DOC_NUMBER.match(candidate)
-    if (m and m[1] in RULES["registers"] and m[3] in RULES["kind_codes"]
-            and (label or not candidate[m.end():].strip() or FRONT.match(line)
-                 or re.match(r"\(\s*(?:10|11)\s*\)", line))):
+    if (m and m[1] in RULES["registers"]
+            and (m[3] in RULES["kind_codes"] or (not m[3] and (label or inid)))
+            and (label or not candidate[m.end():].strip() or FRONT.match(line) or inid)):
         return m
 
 

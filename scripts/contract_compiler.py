@@ -205,6 +205,7 @@ def _summarize_item(key, item):
             "family_id",
             "family_type",
             "track",
+            "jurisdiction",
             "patent_number_norm",
             "grant_number",
             "publication_number",
@@ -212,6 +213,13 @@ def _summarize_item(key, item):
             "kind_code",
             "number_role",
             "patent_stage",
+            "stage_progression",
+            "priority_numbers",
+            "priority_date",
+            "filing_date",
+            "publication_date",
+            "grant_date",
+            "simple_members",
             "legal_status",
             "current_status",
             "status_authority",
@@ -228,19 +236,31 @@ def _summarize_item(key, item):
         )
         out = {k: item[k] for k in keep if k in item}
         if "title" in out:
-            out["title"] = _clip_text(out["title"], 120)
+            out["title"] = _clip_text(out["title"], 80)
         if "evidence_quote" in out:
-            out["evidence_quote"] = _clip_text(out["evidence_quote"], 120)
+            out["evidence_quote"] = _clip_text(out["evidence_quote"], 80)
         return out
     if key == "topic_search_candidates":
         keep = (
             "canonical_work_id",
             "track",
             "screening_decision",
+            "jurisdiction",
             "patent_number_norm",
+            "number_role",
+            "kind_code",
+            "patent_stage",
+            "priority_numbers",
+            "priority_date",
+            "filing_date",
+            "publication_date",
+            "grant_date",
             "family_id",
             "family_type",
+            "claim_scope_non_equivalent",
+            "is_exhaustive_family",
             "legal_status",
+            "status_authority",
             "license_grade",
             "query_hits",
             "rank",
@@ -252,9 +272,9 @@ def _summarize_item(key, item):
         )
         out = {k: item[k] for k in keep if k in item}
         if "title" in out:
-            out["title"] = _clip_text(out["title"], 100)
+            out["title"] = _clip_text(out["title"], 80)
         if "evidence_quote" in out:
-            out["evidence_quote"] = _clip_text(out["evidence_quote"], 100)
+            out["evidence_quote"] = _clip_text(out["evidence_quote"], 80)
         return out
     if key == "legal_status_assessments":
         keep = (
@@ -263,6 +283,7 @@ def _summarize_item(key, item):
             "current_status",
             "status_authority",
             "official_verification_required",
+            "register_version",
             "effective_date",
             "retrieval_date",
             "lag_disclosure",
@@ -307,13 +328,15 @@ def bound_result_payload(raw_result, schema, notes, full_archive=None):
     archive_src = full_archive if full_archive is not None else work_input
     limit_bytes = RESULT_HARD_MAX_BYTES if full_archive is not None else RESULT_COMPILE_MAX_BYTES
     raw_bytes = max_status_bytes(archive_src, schema)
-    cur, compacted_keys = deduplicate_result_fields(copy.deepcopy(work_input), schema, notes)
     needs_archive = (
         full_archive is not None
         or preserved_ref is not None
         or raw_bytes > limit_bytes
-        or max_status_bytes(cur, schema) > limit_bytes
     )
+    if not needs_archive and max_status_bytes(work_input, schema) <= limit_bytes:
+        return copy.deepcopy(work_input), None
+    cur, compacted_keys = deduplicate_result_fields(copy.deepcopy(work_input), schema, notes)
+    needs_archive = needs_archive or max_status_bytes(cur, schema) > limit_bytes
     if not needs_archive:
         return cur, None
 
@@ -439,19 +462,53 @@ def bound_result_payload(raw_result, schema, notes, full_archive=None):
             if within_target(cur):
                 return with_ref(cur), archive_src
 
-    # 3) Top-K slicing across non-required large arrays (preserve >=1 item before trying 0).
-    for k_limit in (20, 12, 8, 5, 3, 2, 1):
-        for k in non_req_arrays:
+    def _stratified_sample(items, limit):
+        if len(items) <= limit:
+            return items
+        buckets = {}
+        for idx, it in enumerate(items):
+            if isinstance(it, dict):
+                key = (
+                    it.get("legal_status")
+                    or it.get("family_type")
+                    or it.get("license_grade")
+                    or it.get("screening_decision")
+                    or it.get("category")
+                    or "other"
+                )
+            else:
+                key = "other"
+            buckets.setdefault(key, []).append((idx, it))
+        picked_idx = set()
+        picked = []
+        # Round-robin across strata to preserve every status/family/grade category
+        queues = [list(v) for v in buckets.values()]
+        while len(picked) < limit and any(queues):
+            for q in queues:
+                if q and len(picked) < limit:
+                    idx, it = q.pop(0)
+                    picked_idx.add(idx)
+                    picked.append((idx, it))
+        picked.sort(key=lambda pair: pair[0])
+        return [it for _, it in picked]
+
+    # 3) Tiered summary-preserving Top-K across non-required entity arrays (never wipe to [] prematurely).
+    # First try stratified sampling on entity arrays (preserve claims/workflow/disclosures intact).
+    prose_protect = {"claims", "workflow_responses", "license_and_degradation_disclosures", "source_fault_disclosures"}
+    non_req_entities = [k for k in non_req_arrays if k not in prose_protect]
+    non_req_tail = [k for k in non_req_arrays if k in prose_protect]
+    for k_limit in (40, 25, 16, 12, 8, 5, 3, 2, 1):
+        for k in non_req_entities + non_req_tail:
             if len(cur[k]) <= k_limit:
                 continue
-            trial = {**cur, k: cur[k][:k_limit]}
+            trial = {**cur, k: _stratified_sample(cur[k], k_limit)}
             if _valid(trial, schema, notes):
                 cur = trial
                 compacted_keys.add(k)
                 if within_target(cur):
                     return with_ref(cur), archive_src
 
-    # 4) Fallback: summarize items and Top-K slice required large arrays if schema marked them required.
+    # 4) Fallback: summarize items and stratified Top-K slice required arrays if schema marked them required.
     for k in req_arrays:
         if not cur[k]:
             continue
@@ -470,39 +527,43 @@ def bound_result_payload(raw_result, schema, notes, full_archive=None):
             if within_target(cur):
                 return with_ref(cur), archive_src
 
-    for k_limit in (20, 12, 8, 5, 3, 2, 1):
-        for k in req_arrays:
+    req_entities = [k for k in req_arrays if k not in prose_protect]
+    req_tail = [k for k in req_arrays if k in prose_protect]
+    for k_limit in (40, 25, 16, 12, 8, 5, 3, 2, 1):
+        for k in req_entities + req_tail:
             if len(cur[k]) <= k_limit:
                 continue
-            trial = {**cur, k: cur[k][:k_limit]}
+            trial = {**cur, k: _stratified_sample(cur[k], k_limit)}
             if _valid(trial, schema, notes):
                 cur = trial
                 compacted_keys.add(k)
                 if within_target(cur):
                     return with_ref(cur), archive_src
 
-    for k in non_req_arrays:
-        if not cur[k]:
-            continue
-        trial = {**cur, k: []}
-        if _valid(trial, schema, notes):
-            cur = trial
-            compacted_keys.add(k)
-            if within_target(cur):
-                return with_ref(cur), archive_src
-
-    # 5) Emergency trim on remaining oversized lists or long prose strings.
+    # 5) Emergency trim on oversized lists ONLY if still over target (keep >= 1 item per non-empty array).
     for k_limit in (20, 10, 5, 3, 1):
         for k in list(cur):
             if k in ("case_id", "status", "conservation_summary", "summary"):
                 continue
             if isinstance(cur[k], list) and len(cur[k]) > k_limit:
-                trial = {**cur, k: cur[k][:k_limit]}
+                trial = {**cur, k: _stratified_sample(cur[k], k_limit)}
                 if _valid(trial, schema, notes):
                     cur = trial
                     compacted_keys.add(k)
                     if within_target(cur):
                         return with_ref(cur), archive_src
+
+    # Only clear non-essential non-required arrays if even 1 item per array still exceeds hard limit
+    if max_status_bytes(with_ref(cur), schema) > limit_bytes:
+        for k in non_req_entities + non_req_tail:
+            if not cur[k]:
+                continue
+            trial = {**cur, k: []}
+            if _valid(trial, schema, notes):
+                cur = trial
+                compacted_keys.add(k)
+                if within_target(cur):
+                    return with_ref(cur), archive_src
 
     def fit_with_ref(d):
         for kw in (
@@ -515,11 +576,11 @@ def bound_result_payload(raw_result, schema, notes, full_archive=None):
                 return cand
         return None
 
-    for str_limit in (160, 80, 40, 20, 8):
+    for str_limit in (160, 96, 48, 24):
         trial = {
             k: (
                 v
-                if k in ("case_id", "status", "conservation_summary", "result_full_ref")
+                if k in ("case_id", "status", "conservation_summary", "summary", "result_full_ref")
                 else _clip_obj_strings(v, str_limit)
             )
             for k, v in cur.items()
@@ -809,7 +870,7 @@ def report(v, draft, append):
     )
 
 
-def compile_batch(w, case, draft, append, projection, acc=None):
+def compile_batch(w, case, draft, append, projection, acc=None, return_full=False):
     v = build(w, load(w / "patent_search_payload.json"), acc)
     if v is None:
         return None
@@ -835,7 +896,7 @@ def compile_batch(w, case, draft, append, projection, acc=None):
         return None
     schema, notes = contract(case)
     raw_result = project_to_contract(case, v, projection)
-    bounded_result, _ = bound_result_payload(raw_result, schema, notes)
+    bounded_result, full_payload = bound_result_payload(raw_result, schema, notes)
     sect(
         acc,
         lambda: require(
@@ -846,8 +907,8 @@ def compile_batch(w, case, draft, append, projection, acc=None):
         hint="Reduce required output_contract footprint or minItems so result.json fits within 72,000 UTF-8 bytes.",
     )
     if acc is not None and acc.has_errors:
-        return None
-    return dict(
+        return (None, None) if return_full else None
+    out = dict(
         result=bounded_result,
         report=report(v, draft, append),
         draft=draft,
@@ -856,6 +917,7 @@ def compile_batch(w, case, draft, append, projection, acc=None):
         hashes={k: sha(w / k) for k in TRACKED},
         case_sha256=digest(case),
     )
+    return (out, full_payload) if return_full else out
 
 
 def main():
@@ -873,21 +935,20 @@ def main():
         else load(a.projection)
     )
     acc = ErrorAccumulator("contract_compiler")
-    c = compile_batch(
+    case_obj = load(a.case)
+    c, full_payload = compile_batch(
         w,
-        load(a.case),
+        case_obj,
         readable(a.draft_report).read_text() if a.draft_report else "",
         a.append_missing_claims,
         proj,
         acc,
+        return_full=True,
     )
     if acc.has_errors:
         fail_accumulated(w, acc)
-    case_obj = load(a.case)
-    schema, notes = contract(case_obj)
+    schema, _ = contract(case_obj)
     v = load(w / "reconciled_patent_search.json")
-    raw_result = project_to_contract(case_obj, v, proj)
-    _, full_payload = bound_result_payload(raw_result, schema, notes)
     full_path = o / RESULT_FULL_RELPATH
     if full_payload is not None:
         write(full_path, full_payload)

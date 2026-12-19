@@ -4,6 +4,17 @@ from patent_and_family_mapper import *
 
 
 # BEGIN PORTABLE
+def _term_match(raw_term, body, quoted=False):
+    term = normalize(raw_term)
+    if not term:
+        return False
+    if not quoted and re.fullmatch(r"[a-z0-9_]+", term) and (
+        len(term) <= 4 or term in {"lead", "iron", "zinc", "salt", "acid", "base", "cell", "film"}
+    ):
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", body))
+    return term in body
+
+
 def boolean(expr, body):
     tokens = re.findall(r'"[^"]*"|\(|\)|[^\s()"]+', expr)
     require(expr.count('"') % 2 == 0 and tokens, "invalid query")
@@ -21,11 +32,17 @@ def boolean(expr, body):
             v = not v
         else:
             require(t.upper() not in ("AND", "OR", ")"), "unexpected operator")
+            quoted = t.startswith('"') and t.endswith('"') and len(t) >= 2
             term = normalize(t.strip('"'))
             require(term, "empty term")
-            v = term in body
+            v = _term_match(term, body, quoted=quoted)
         while i < len(tokens):
-            prec = {"OR": 1, "AND": 2}.get(tokens[i].upper(), 0)
+            tok_u = tokens[i].upper()
+            if tok_u == "NOT" and 2 > level:
+                y, i = parse(i + 1, 3)
+                v = v and (not y)
+                continue
+            prec = {"OR": 1, "AND": 2}.get(tok_u, 0)
             if prec <= level:
                 break
             y, i = parse(i + 1, prec)
@@ -150,25 +167,31 @@ def screen(mapping, rows, plan):
         if not blocked:
             for q in qs:
                 match = boolean(q["expression"], body)
-                terms = [t for t in q["inclusion_terms"] if normalize(t) in body]
-                excluded = [t for t in q["exclusion_terms"] if normalize(t) in body]
+                terms = [t for t in q["inclusion_terms"] if _term_match(t, body)]
+                excluded = [t for t in q["exclusion_terms"] if _term_match(t, body)]
                 filters = {}
                 if pat:
-                    for k, fields in (
-                        ("ipc_cpc_codes", ("ipc", "cpc", "ipc_cpc_codes")),
-                        ("assignee_terms", ("assignee", "applicant")),
-                    ):
-                        hay = (
-                            keynum([r.get(f) for r in rs for f in fields])
-                            if k == "ipc_cpc_codes"
-                            else normalize(txt([r.get(f) for r in rs for f in fields]))
+                    ipc_vals = [
+                        keynum(v)
+                        for r in rs
+                        for f in ("ipc", "cpc", "ipc_cpc_codes")
+                        for v in many(r.get(f))
+                        if keynum(v)
+                    ]
+                    filters["ipc_cpc_codes"] = [
+                        t
+                        for t in q["ipc_cpc_codes"]
+                        if keynum(t) and any(
+                            c.startswith(keynum(t)) or keynum(t).startswith(c)
+                            for c in ipc_vals
                         )
-                        filters[k] = [
-                            t
-                            for t in q[k]
-                            if (keynum(t) if k == "ipc_cpc_codes" else normalize(t))
-                            in hay
-                        ]
+                    ]
+                    hay_assignee = normalize(txt([r.get(f) for r in rs for f in ("assignee", "applicant")]))
+                    filters["assignee_terms"] = [
+                        t
+                        for t in q["assignee_terms"]
+                        if normalize(t) and normalize(t) in hay_assignee
+                    ]
                 filters["citation_seeds"] = [
                     t
                     for t in q["citation_seeds"]
@@ -178,7 +201,8 @@ def screen(mapping, rows, plan):
                     match = pat and (
                         match
                         or any(
-                            keynum(t) == keynum(n["patent_number_norm"])
+                            canonical_key(t, strip_kind=True) == canonical_key(n["patent_number_norm"], strip_kind=True)
+                            or keynum(t) == keynum(n["patent_number_norm"])
                             for n in w["numbers"]
                             for t in q["inclusion_terms"]
                         )

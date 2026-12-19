@@ -8,24 +8,73 @@ def keynum(s):
     return re.sub(r"[^A-Z0-9]", "", txt(s).upper())
 
 
+def canonical_key(raw, strip_kind=False):
+    v = re.sub(r"\s+", "", txt(raw).strip().upper())
+    if not v:
+        return ""
+    v = re.sub(r"(?<=\d)\.[0-9X](?=[A-Z]*$)", "", v)
+    if v.startswith("PCT/"):
+        v = v[4:]
+    elif v.startswith("PCT") and len(v) > 5 and v[3:5].isalpha():
+        v = v[3:]
+    al = re.sub(r"[^A-Z0-9]", "", v)
+    if strip_kind:
+        al = re.sub(r"^([A-Z]{2}\d+?)([ABCEUYSDTP]\d?)$", r"\1", al)
+    m = re.fullmatch(r"([A-Z]{2})0*(\d+)([A-Z]\d?)?", al)
+    if m:
+        return m[1] + m[2] + (m[3] or "")
+    return al
+
+
+def priority_aliases(raw):
+    v = re.sub(r"\s+", "", txt(raw).strip().upper())
+    if not v:
+        return []
+    out = []
+    if v.startswith("PCT/"):
+        out.append("PCT" + re.sub(r"[^A-Z0-9]", "", v[4:]))
+        v = v[4:]
+    ck = canonical_key(v, strip_kind=False)
+    if ck:
+        out.append(ck)
+    return list(dict.fromkeys(out))
+
+
 def normalize_patent_number(raw, role=None):
     v = txt(raw).strip().upper()
-    if v.startswith("PCT/"):
+    if re.match(r"^PCT\s*/", v):
+        clean_pct = re.sub(r"\s+", "", v).replace("/", "")
         return dict(
-            patent_number_norm=v.replace("/", ""),
+            patent_number_norm=clean_pct,
             jurisdiction="WO",
             kind_code="",
             number_role=role or "application_number",
             patent_stage="application",
         )
+    sp = re.fullmatch(r"US[ \t-]*(RE|PP|AI|H)[ \t-]*(\d+(?:[ ,./-]?\d)*)[ \t]*([ABCEUYSDTP]\d?)?", v)
+    if sp:
+        prefix, num, kind = sp.groups()
+        kind = kind or ""
+        stage = RULES["kind_codes"].get(kind, "grant" if prefix in ("RE", "PP", "H") else "unclassified")
+        require(not kind or kind in RULES["kind_codes"], "unknown kind code")
+        actual = role or ("grant_number" if stage == "grant" else "publication_number")
+        if stage == "grant" and role not in ("priority_number", "application_number"):
+            actual = "grant_number"
+        require(not (role == "grant_number" and stage == "publication"), "publication cannot be a grant")
+        return dict(
+            patent_number_norm="US" + prefix + re.sub(r"[\s,/-]", "", num) + kind,
+            jurisdiction="US",
+            kind_code=kind,
+            number_role=actual,
+            patent_stage=stage,
+        )
     m = re.fullmatch(RULES["number"], v)
     require(m, "invalid patent number " + v)
     j, num, kind = m.groups()
+    require(j in RULES["registers"], "unknown jurisdiction " + j)
     kind = kind or ""
     stage = RULES["kind_codes"].get(kind, "unclassified")
     require(not kind or kind in RULES["kind_codes"], "unknown kind code")
-    # B publications and grant feeds identify the same text. Priority
-    # references, even with a kind code, must never become owner keys.
     actual = role or "publication_number"
     if stage == "grant" and role not in ("priority_number", "application_number"):
         actual = "grant_number"
@@ -142,7 +191,7 @@ def map_records(rows):
         r["numbers"] = nums
         if nums:
             ids = [
-                (n["number_role"], keynum(n["patent_number_norm"]))
+                (n["number_role"], canonical_key(n["patent_number_norm"], strip_kind=False))
                 for n in nums
                 if n["number_role"] != "priority_number"
             ]
@@ -156,7 +205,7 @@ def map_records(rows):
             ]
             if p["title_norm"] and p["surnames"] and p["year"]:
                 f = ("title", p["title_norm"], tuple(p["surnames"]), p["year"])
-                titles[f].update(v for k, v in ids if k == "doi_norm")
+                titles[f].update((k, v) for k, v in ids)
                 ids.append(f)
         valid.append(r)
         keys.append(ids)
@@ -215,15 +264,21 @@ def map_records(rows):
             w[k] = vals[0] if vals else ""
             if len(vals) > 1 or (k in RULES["dates"] and vals and not date_ok(vals[0])):
                 w["ocr_or_fault_flags"].append("review_" + k)
-        pri = sorted(
-            {
-                keynum(v)
-                for x in rs
-                for v in many(x.get("priority_numbers") or x.get("priority_number"))
-                if keynum(v)
-            }
-        )
+        dvals = [(k, date_ok(w[k])) for k in RULES["dates"] if date_ok(w[k])]
+        if any(dvals[idx][1] > dvals[idx + 1][1] for idx in range(len(dvals) - 1)) or (
+            date_ok(w.get("grant_date")) and not any(n["patent_stage"] == "grant" for n in allnums)
+        ):
+            w["ocr_or_fault_flags"].append("review_date_order")
+        pri_raw = [
+            v
+            for x in rs
+            for v in many(x.get("priority_numbers") or x.get("priority_number"))
+            if keynum(v)
+        ]
+        pri = sorted({keynum(v) for v in pri_raw if keynum(v)})
+        pri_canon = sorted({canonical_key(a, strip_kind=True) for v in pri_raw for a in priority_aliases(v) if a})
         w["priority_numbers"] = pri
+        w["_pri_canon"] = pri_canon
         w["source_locators"] = [
             dict(
                 raw_record_id=r["raw_record_id"],
@@ -234,10 +289,12 @@ def map_records(rows):
             )
             for r in rs
         ]
-        links[-1].extend("priority:" + v for v in pri)
+        links[-1].extend("priority:" + v for v in pri_canon)
         for n in allnums:
             if n["number_role"] != "priority_number":
                 owners[keynum(n["patent_number_norm"])] = i - 1
+                owners[canonical_key(n["patent_number_norm"], strip_kind=False)] = i - 1
+                owners[canonical_key(n["patent_number_norm"], strip_kind=True)] = i - 1
         for x in rs:
             for field in (
                 "continuation_of",
@@ -245,7 +302,10 @@ def map_records(rows):
                 "parent_application",
                 "continuation_in_part_of",
             ):
-                refs.extend((i - 1, keynum(v)) for v in many(x.get(field)))
+                for v in many(x.get(field)):
+                    ck = canonical_key(v, strip_kind=True) or keynum(v)
+                    if ck:
+                        refs.append((i - 1, ck))
             if grade == "red":
                 continue
             for q in many(
@@ -260,8 +320,28 @@ def map_records(rows):
                 except ValueError:
                     w["ocr_or_fault_flags"].append("claim_anchor_missing")
                     continue
+                raw_ev = txt(x.get("evidence", {}).get(anchor["evidence_anchor"], ""))
+                q_key = keynum(q)
+                cands = [n for n in x["numbers"] if n["number_role"] != "priority_number"] or x["numbers"]
+                chosen_num = next((n for n in cands if keynum(n["patent_number_norm"]) in q_key), None)
+                if chosen_num is None:
+                    ev_key = keynum(raw_ev)
+                    q_pos = ev_key.rfind(q_key[:24]) if q_key else -1
+                    best_dist = None
+                    for n in cands:
+                        nk = keynum(n["patent_number_norm"])
+                        pos = ev_key.rfind(nk, 0, q_pos) if q_pos > 0 else ev_key.find(nk)
+                        if pos < 0:
+                            pos = ev_key.find(nk)
+                        if pos >= 0:
+                            dist = abs((q_pos if q_pos >= 0 else 0) - pos)
+                            if best_dist is None or dist < best_dist:
+                                best_dist = dist
+                                chosen_num = n
+                if chosen_num is None:
+                    chosen_num = cands[0]
                 cv = dict(
-                    **(x["numbers"][0]),
+                    **chosen_num,
                     **anchor,
                     canonical_work_id=cw,
                     claim_version_id=f"CV{len(versions) + 1:02d}",
@@ -289,8 +369,8 @@ def map_records(rows):
             simple = [
                 works[t]["canonical_work_id"]
                 for t in part
-                if w["priority_numbers"]
-                and works[t]["priority_numbers"] == w["priority_numbers"]
+                if w.get("_pri_canon")
+                and works[t].get("_pri_canon") == w.get("_pri_canon")
             ]
             w.update(
                 family_id="F" + str(part[0] + 1).zfill(3),
@@ -307,6 +387,8 @@ def map_records(rows):
                 equal_claim_scope_across_family=False,
                 claim_scope_non_equivalent=True,
             )
+    for w in works:
+        w.pop("_pri_canon", None)
     return dict(
         entities=works,
         source_located_claim_versions=versions,
@@ -323,19 +405,22 @@ def main():
     w = a.work
     inv = inventory(w)
     acc = ErrorAccumulator("patent_and_family_mapper")
-    for i, r in enumerate(strip_private_raw_fields(inv["records"])):
-        if r.get("corrupt"):
-            continue
-        sect(
-            acc,
-            lambda r=r: map_records([r]),
-            path=f"$.records[{i}]",
-            hint="Fix the patent number/kind code or claim evidence binding for this record.",
-            code="RECORD_VALIDATION",
-        )
     result = sect(acc, lambda: map_records(inv["records"]),
                   hint="Fix every flagged record, then re-run the mapper.")
     if acc.has_errors:
+        acc_detail = ErrorAccumulator("patent_and_family_mapper")
+        for i, r in enumerate(strip_private_raw_fields(inv["records"])):
+            if r.get("corrupt"):
+                continue
+            sect(
+                acc_detail,
+                lambda r=r: map_records([r]),
+                path=f"$.records[{i}]",
+                hint="Fix the patent number/kind code or claim evidence binding for this record.",
+                code="RECORD_VALIDATION",
+            )
+        if acc_detail.has_errors:
+            fail_accumulated(w, acc_detail)
         fail_accumulated(w, acc)
     write(w / "patent_family_map.json", result)
     trace(w, "patent_family_map", inv, result)
