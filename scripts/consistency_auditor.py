@@ -243,17 +243,18 @@ def main():
                 "full_sha256": digest(archive_target),
             },
         }
+    ref_baseline = archive_target if archive_target is not None else (expected_full if needs_archive else None)
     if json_utf8_bytes(final) > RESULT_HARD_MAX_BYTES:
-        final, _ = bound_result_payload(final, schema, notes, full_archive=archive_target)
+        final, _ = bound_result_payload(final, schema, notes, full_archive=ref_baseline)
     if json_utf8_bytes(final) > RESULT_HARD_MAX_BYTES:
         final = with_status(base, schema, False)
-        if archive_target is not None and isinstance(final.get("result_full_ref"), dict):
+        if ref_baseline is not None and isinstance(final.get("result_full_ref"), dict):
             final = {
                 **final,
                 "result_full_ref": {
                     **final["result_full_ref"],
-                    "full_bytes": json_utf8_bytes(archive_target),
-                    "full_sha256": digest(archive_target),
+                    "full_bytes": json_utf8_bytes(ref_baseline),
+                    "full_sha256": digest(ref_baseline),
                 },
             }
     if not errors and archive_target is not None:

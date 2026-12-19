@@ -5,6 +5,7 @@ from patent_reconciler import *
 import copy
 
 RESULT_HARD_MAX_BYTES = 72_000
+RESULT_COMPILE_MAX_BYTES = 71_984
 RESULT_TARGET_BYTES = 68_000
 RESULT_FULL_RELPATH = "_index/result_full.json"
 CORE_KEEP_KEYS = {
@@ -301,18 +302,17 @@ def _summarize_item(key, item):
 def bound_result_payload(raw_result, schema, notes, full_archive=None):
     if not isinstance(raw_result, dict):
         return raw_result, None
-    work_input = (
-        {k: v for k, v in raw_result.items() if k != "result_full_ref"}
-        if full_archive is not None
-        else raw_result
-    )
+    preserved_ref = raw_result.get("result_full_ref") if full_archive is None else None
+    work_input = {k: v for k, v in raw_result.items() if k != "result_full_ref"}
     archive_src = full_archive if full_archive is not None else work_input
+    limit_bytes = RESULT_HARD_MAX_BYTES if full_archive is not None else RESULT_COMPILE_MAX_BYTES
     raw_bytes = max_status_bytes(archive_src, schema)
     cur, compacted_keys = deduplicate_result_fields(copy.deepcopy(work_input), schema, notes)
     needs_archive = (
         full_archive is not None
-        or raw_bytes > RESULT_HARD_MAX_BYTES
-        or max_status_bytes(cur, schema) > RESULT_HARD_MAX_BYTES
+        or preserved_ref is not None
+        or raw_bytes > limit_bytes
+        or max_status_bytes(cur, schema) > limit_bytes
     )
     if not needs_archive:
         return cur, None
@@ -325,23 +325,31 @@ def bound_result_payload(raw_result, schema, notes, full_archive=None):
 
     raw_disk_bytes = json_utf8_bytes(archive_src)
     raw_sha256 = digest(archive_src)
+    schema_allows_ref = _valid(
+        {**cur, "result_full_ref": {"path": RESULT_FULL_RELPATH, "full_bytes": raw_disk_bytes, "full_sha256": raw_sha256}},
+        schema,
+        notes,
+    )
 
-    def with_ref(d, include_keys=True):
-        arrays_meta = {
-            k: {
-                "full": orig_lens[k],
-                "kept": len(d[k]),
-                "omitted": orig_lens[k] - len(d[k]),
-            }
-            for k in orig_lens
-            if k in d and isinstance(d[k], list) and len(d[k]) != orig_lens[k]
-        }
+    def with_ref(d, include_keys=True, include_arrays=True):
+        if preserved_ref is not None and full_archive is None:
+            cand = {**d, "result_full_ref": preserved_ref}
+            return cand if _valid(cand, schema, notes) else d
         ref = {
             "path": RESULT_FULL_RELPATH,
             "full_bytes": raw_disk_bytes,
             "full_sha256": raw_sha256,
-            "arrays": arrays_meta,
         }
+        if include_arrays:
+            ref["arrays"] = {
+                k: {
+                    "full": orig_lens[k],
+                    "kept": len(d[k]),
+                    "omitted": orig_lens[k] - len(d[k]),
+                }
+                for k in orig_lens
+                if k in d and isinstance(d[k], list) and len(d[k]) != orig_lens[k]
+            }
         if include_keys and compacted_keys:
             ref["compacted_keys"] = sorted(compacted_keys)
         cand = {**d, "result_full_ref": ref}
@@ -483,7 +491,18 @@ def bound_result_payload(raw_result, schema, notes, full_archive=None):
                     if within_target(cur):
                         return with_ref(cur), archive_src
 
-    for str_limit in (160, 80, 40):
+    def fit_with_ref(d):
+        for kw in (
+            dict(include_keys=True, include_arrays=True),
+            dict(include_keys=False, include_arrays=True),
+            dict(include_keys=False, include_arrays=False),
+        ):
+            cand = with_ref(d, **kw)
+            if (not schema_allows_ref or "result_full_ref" in cand) and max_status_bytes(cand, schema) <= limit_bytes:
+                return cand
+        return None
+
+    for str_limit in (160, 80, 40, 20, 8):
         trial = {
             k: (
                 v
@@ -496,12 +515,26 @@ def bound_result_payload(raw_result, schema, notes, full_archive=None):
             cur = trial
             if within_target(cur):
                 return with_ref(cur), archive_src
+            fitted = fit_with_ref(cur)
+            if fitted is not None:
+                return fitted, archive_src
 
-    cand = with_ref(cur)
-    if max_status_bytes(cand, schema) > RESULT_HARD_MAX_BYTES:
-        cand = with_ref(cur, include_keys=False)
-        if max_status_bytes(cand, schema) > RESULT_HARD_MAX_BYTES:
-            cand = cur
+    # Try dropping non-required non-essential keys if still over limit_bytes.
+    for k in list(cur):
+        if k in req_keys or k in ("case_id", "status", "conservation_summary", "summary", "uncertainty"):
+            continue
+        trial = {kk: vv for kk, vv in cur.items() if kk != k}
+        if _valid(trial, schema, notes):
+            cur = trial
+            compacted_keys.add(k)
+            fitted = fit_with_ref(cur)
+            if fitted is not None:
+                return fitted, archive_src
+
+    fitted = fit_with_ref(cur)
+    if fitted is not None:
+        return fitted, archive_src
+    cand = with_ref(cur, include_keys=False, include_arrays=False) if schema_allows_ref else cur
     return cand, archive_src
 
 
@@ -793,7 +826,7 @@ def compile_batch(w, case, draft, append, projection, acc=None):
     sect(
         acc,
         lambda: require(
-            max_status_bytes(bounded_result, schema) <= RESULT_HARD_MAX_BYTES,
+            max_status_bytes(bounded_result, schema) <= RESULT_COMPILE_MAX_BYTES,
             "result exceeds 72000 bytes after compaction",
         ),
         path="$.result",
@@ -850,7 +883,7 @@ def main():
         if full_path.parent.is_dir() and not any(full_path.parent.iterdir()):
             full_path.parent.rmdir()
     require(
-        max_status_bytes(c["result"], schema) <= RESULT_HARD_MAX_BYTES,
+        max_status_bytes(c["result"], schema) <= RESULT_COMPILE_MAX_BYTES,
         "result exceeds 72000 bytes",
     )
     write(w / "candidate.json", c)
