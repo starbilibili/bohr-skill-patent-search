@@ -133,6 +133,16 @@ def main():
                 any(on_disk_full == st for st in valid_full_states),
                 "result_full archive drift",
             )
+            if needs_archive and not isinstance(ref, dict):
+                probe_ref = {
+                    "path": RESULT_FULL_RELPATH,
+                    "full_bytes": json_utf8_bytes(expected_full),
+                    "full_sha256": digest(expected_full),
+                }
+                require(
+                    bool(validate_against_contract({**proposed, "result_full_ref": probe_ref}, schema, list(notes))),
+                    "missing required result_full_ref",
+                )
             if isinstance(ref, dict):
                 check_ref_paired(ref, expected_full)
             if isinstance(cur_ref, dict):

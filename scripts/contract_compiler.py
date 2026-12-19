@@ -331,7 +331,7 @@ def bound_result_payload(raw_result, schema, notes, full_archive=None):
         notes,
     )
 
-    def with_ref(d, include_keys=True, include_arrays=True):
+    def make_ref(d, include_keys=True, include_arrays=True):
         if preserved_ref is not None and full_archive is None:
             cand = {**d, "result_full_ref": preserved_ref}
             return cand if _valid(cand, schema, notes) else d
@@ -348,13 +348,26 @@ def bound_result_payload(raw_result, schema, notes, full_archive=None):
                     "omitted": orig_lens[k] - len(d[k]),
                 }
                 for k in orig_lens
-                if k in d and isinstance(d[k], list) and len(d[k]) != orig_lens[k]
+                if k in d and isinstance(d[k], list) and len(d[k]) < orig_lens[k]
             }
         if include_keys and compacted_keys:
             ref["compacted_keys"] = sorted(compacted_keys)
         cand = {**d, "result_full_ref": ref}
         if _valid(cand, schema, notes):
             return cand
+        return d
+
+    def with_ref(d, include_keys=True, include_arrays=True):
+        if not include_keys or not include_arrays:
+            return make_ref(d, include_keys=include_keys, include_arrays=include_arrays)
+        for kw in (
+            dict(include_keys=True, include_arrays=True),
+            dict(include_keys=False, include_arrays=True),
+            dict(include_keys=False, include_arrays=False),
+        ):
+            cand = make_ref(d, **kw)
+            if "result_full_ref" in cand:
+                return cand
         return d
 
     def within_target(d):
