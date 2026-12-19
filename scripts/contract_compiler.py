@@ -315,6 +315,9 @@ def bound_result_payload(raw_result, schema, notes):
         if isinstance(val, list)
     }
 
+    raw_disk_bytes = json_utf8_bytes(raw_result)
+    raw_sha256 = digest(raw_result)
+
     def with_ref(d, include_keys=True):
         arrays_meta = {
             k: {
@@ -327,7 +330,8 @@ def bound_result_payload(raw_result, schema, notes):
         }
         ref = {
             "path": RESULT_FULL_RELPATH,
-            "full_bytes": raw_bytes,
+            "full_bytes": raw_disk_bytes,
+            "full_sha256": raw_sha256,
             "arrays": arrays_meta,
         }
         if include_keys and compacted_keys:
@@ -774,6 +778,17 @@ def compile_batch(w, case, draft, append, projection, acc=None):
     schema, notes = contract(case)
     raw_result = project_to_contract(case, v, projection)
     bounded_result, _ = bound_result_payload(raw_result, schema, notes)
+    sect(
+        acc,
+        lambda: require(
+            max_status_bytes(bounded_result, schema) <= RESULT_HARD_MAX_BYTES,
+            "result exceeds 72000 bytes after compaction",
+        ),
+        path="$.result",
+        hint="Reduce required output_contract footprint or minItems so result.json fits within 72,000 UTF-8 bytes.",
+    )
+    if acc is not None and acc.has_errors:
+        return None
     return dict(
         result=bounded_result,
         report=report(v, draft, append),
@@ -822,6 +837,10 @@ def main():
         full_path.unlink(missing_ok=True)
         if full_path.parent.is_dir() and not any(full_path.parent.iterdir()):
             full_path.parent.rmdir()
+    require(
+        max_status_bytes(c["result"], schema) <= RESULT_HARD_MAX_BYTES,
+        "result exceeds 72000 bytes",
+    )
     write(w / "candidate.json", c)
     write(o / "result.json", c["result"])
     write(o / "report.md", c["report"])

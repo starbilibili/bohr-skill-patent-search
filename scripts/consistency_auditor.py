@@ -99,6 +99,10 @@ def main():
 
     success = not v["partial_required"]
     proposed = with_status(c["result"], schema, success)
+    expected_full = project_to_contract(case, v, c.get("projection", {}))
+    needs_archive = max_status_bytes(expected_full, schema) > RESULT_HARD_MAX_BYTES
+    full_path = o / RESULT_FULL_RELPATH
+    valid_full_states = [expected_full, with_status(expected_full, schema, success)]
 
     def third():
         err = validate_against_contract(proposed, schema, notes)
@@ -115,11 +119,23 @@ def main():
             "result exceeds 72000 bytes",
         )
         ref = proposed.get("result_full_ref")
-        if isinstance(ref, dict) and ref.get("path"):
+        if needs_archive or (isinstance(ref, dict) and ref.get("path")):
+            require(full_path.is_file(), "missing result_full archive")
+            on_disk_full = load(full_path)
             require(
-                (o / ref["path"]).is_file(),
-                "missing result_full archive",
+                any(on_disk_full == st for st in valid_full_states),
+                "result_full archive drift",
             )
+            if isinstance(ref, dict):
+                require(ref.get("path") == RESULT_FULL_RELPATH, "result_full_ref path")
+                require(
+                    ref.get("full_bytes") in {json_utf8_bytes(st) for st in valid_full_states},
+                    "result_full_ref bytes",
+                )
+                require(
+                    ref.get("full_sha256") in {digest(st) for st in valid_full_states},
+                    "result_full_ref sha256",
+                )
 
     def fourth():
         require(
@@ -206,13 +222,25 @@ def main():
     if latest("contract_compile").get("output_sha256") != digest(c):
         base, _ = bound_result_payload(project_to_contract(case, v, {}), schema, notes)
     final = downgrade(base, schema, errors) if errors else proposed
+    if not errors and (needs_archive or full_path.is_file()):
+        final_full = with_status(expected_full, schema, success)
+        write(full_path, final_full)
+        if isinstance(final.get("result_full_ref"), dict):
+            final = {
+                **final,
+                "result_full_ref": {
+                    **final["result_full_ref"],
+                    "full_bytes": json_utf8_bytes(final_full),
+                    "full_sha256": digest(final_full),
+                },
+            }
     if json_utf8_bytes(final) > RESULT_HARD_MAX_BYTES:
         final, _ = bound_result_payload(final, schema, notes)
+    if json_utf8_bytes(final) > RESULT_HARD_MAX_BYTES:
+        final = with_status(base, schema, False)
+    require(json_utf8_bytes(final) <= RESULT_HARD_MAX_BYTES, "final result exceeds 72000 bytes")
     write(o / "result.json", final)
     if not errors:
-        full_path = o / RESULT_FULL_RELPATH
-        if full_path.is_file():
-            write(full_path, with_status(load(full_path), schema, success))
         write(o / "final_reply_brief.md", brief(v, success))
     g = dict(
         gates=checks,
