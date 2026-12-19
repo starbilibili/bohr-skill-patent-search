@@ -553,18 +553,6 @@ def bound_result_payload(raw_result, schema, notes, full_archive=None):
                     if within_target(cur):
                         return with_ref(cur), archive_src
 
-    # Only clear non-essential non-required arrays if even 1 item per array still exceeds hard limit
-    if max_status_bytes(with_ref(cur), schema) > limit_bytes:
-        for k in non_req_entities + non_req_tail:
-            if not cur[k]:
-                continue
-            trial = {**cur, k: []}
-            if _valid(trial, schema, notes):
-                cur = trial
-                compacted_keys.add(k)
-                if within_target(cur):
-                    return with_ref(cur), archive_src
-
     def fit_with_ref(d):
         for kw in (
             dict(include_keys=True, include_arrays=True),
