@@ -73,6 +73,7 @@ PROTECTED_STR_KEYS = {
     "confidentiality",
     "as_of",
     "path",
+    "full_sha256",
 }
 
 
@@ -297,26 +298,33 @@ def _summarize_item(key, item):
     return _clip_obj_strings(item, 140)
 
 
-def bound_result_payload(raw_result, schema, notes):
+def bound_result_payload(raw_result, schema, notes, full_archive=None):
     if not isinstance(raw_result, dict):
         return raw_result, None
-    raw_bytes = max_status_bytes(raw_result, schema)
-    cur, compacted_keys = deduplicate_result_fields(copy.deepcopy(raw_result), schema, notes)
+    work_input = (
+        {k: v for k, v in raw_result.items() if k != "result_full_ref"}
+        if full_archive is not None
+        else raw_result
+    )
+    archive_src = full_archive if full_archive is not None else work_input
+    raw_bytes = max_status_bytes(archive_src, schema)
+    cur, compacted_keys = deduplicate_result_fields(copy.deepcopy(work_input), schema, notes)
     needs_archive = (
-        raw_bytes > RESULT_HARD_MAX_BYTES
+        full_archive is not None
+        or raw_bytes > RESULT_HARD_MAX_BYTES
         or max_status_bytes(cur, schema) > RESULT_HARD_MAX_BYTES
     )
     if not needs_archive:
         return cur, None
 
     orig_lens = {
-        k: len(raw_result[k])
-        for k, val in raw_result.items()
+        k: len(archive_src[k])
+        for k, val in archive_src.items()
         if isinstance(val, list)
     }
 
-    raw_disk_bytes = json_utf8_bytes(raw_result)
-    raw_sha256 = digest(raw_result)
+    raw_disk_bytes = json_utf8_bytes(archive_src)
+    raw_sha256 = digest(archive_src)
 
     def with_ref(d, include_keys=True):
         arrays_meta = {
@@ -345,7 +353,7 @@ def bound_result_payload(raw_result, schema, notes):
         return max_status_bytes(with_ref(d), schema) <= RESULT_TARGET_BYTES
 
     if within_target(cur):
-        return with_ref(cur), raw_result
+        return with_ref(cur), archive_src
 
     req_keys = schema_required_keys(schema)
 
@@ -374,7 +382,7 @@ def bound_result_payload(raw_result, schema, notes):
                 cur = trial
                 compacted_keys.add(k)
                 if within_target(cur):
-                    return with_ref(cur), raw_result
+                    return with_ref(cur), archive_src
 
     non_req_arrays = [
         k for k in COMPACT_ARRAY_ORDER
@@ -408,7 +416,7 @@ def bound_result_payload(raw_result, schema, notes):
             cur = trial
             compacted_keys.add(k)
             if within_target(cur):
-                return with_ref(cur), raw_result
+                return with_ref(cur), archive_src
 
     # 3) Top-K slicing across non-required large arrays (preserve >=1 item before trying 0).
     for k_limit in (20, 12, 8, 5, 3, 2, 1):
@@ -420,7 +428,7 @@ def bound_result_payload(raw_result, schema, notes):
                 cur = trial
                 compacted_keys.add(k)
                 if within_target(cur):
-                    return with_ref(cur), raw_result
+                    return with_ref(cur), archive_src
 
     # 4) Fallback: summarize items and Top-K slice required large arrays if schema marked them required.
     for k in req_arrays:
@@ -439,7 +447,7 @@ def bound_result_payload(raw_result, schema, notes):
             cur = trial
             compacted_keys.add(k)
             if within_target(cur):
-                return with_ref(cur), raw_result
+                return with_ref(cur), archive_src
 
     for k_limit in (20, 12, 8, 5, 3, 2, 1):
         for k in req_arrays:
@@ -450,7 +458,7 @@ def bound_result_payload(raw_result, schema, notes):
                 cur = trial
                 compacted_keys.add(k)
                 if within_target(cur):
-                    return with_ref(cur), raw_result
+                    return with_ref(cur), archive_src
 
     for k in non_req_arrays:
         if not cur[k]:
@@ -460,7 +468,7 @@ def bound_result_payload(raw_result, schema, notes):
             cur = trial
             compacted_keys.add(k)
             if within_target(cur):
-                return with_ref(cur), raw_result
+                return with_ref(cur), archive_src
 
     # 5) Emergency trim on remaining oversized lists or long prose strings.
     for k_limit in (20, 10, 5, 3, 1):
@@ -473,24 +481,28 @@ def bound_result_payload(raw_result, schema, notes):
                     cur = trial
                     compacted_keys.add(k)
                     if within_target(cur):
-                        return with_ref(cur), raw_result
+                        return with_ref(cur), archive_src
 
     for str_limit in (160, 80, 40):
         trial = {
-            k: (v if k in ("case_id", "status", "conservation_summary") else _clip_obj_strings(v, str_limit))
+            k: (
+                v
+                if k in ("case_id", "status", "conservation_summary", "result_full_ref")
+                else _clip_obj_strings(v, str_limit)
+            )
             for k, v in cur.items()
         }
         if _valid(trial, schema, notes):
             cur = trial
             if within_target(cur):
-                return with_ref(cur), raw_result
+                return with_ref(cur), archive_src
 
     cand = with_ref(cur)
     if max_status_bytes(cand, schema) > RESULT_HARD_MAX_BYTES:
         cand = with_ref(cur, include_keys=False)
         if max_status_bytes(cand, schema) > RESULT_HARD_MAX_BYTES:
             cand = cur
-    return cand, raw_result
+    return cand, archive_src
 
 
 COLUMNS = {
