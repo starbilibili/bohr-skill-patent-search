@@ -322,7 +322,21 @@ def main():
     a = parser("plan").parse_args()
     w = a.work
     inv = inventory(w)
-    result = map_records(inv["records"])
+    acc = ErrorAccumulator("patent_and_family_mapper")
+    for i, r in enumerate(strip_private_raw_fields(inv["records"])):
+        if r.get("corrupt"):
+            continue
+        sect(
+            acc,
+            lambda r=r: map_records([r]),
+            path=f"$.records[{i}]",
+            hint="Fix the patent number/kind code or claim evidence binding for this record.",
+            code="RECORD_VALIDATION",
+        )
+    result = sect(acc, lambda: map_records(inv["records"]),
+                  hint="Fix every flagged record, then re-run the mapper.")
+    if acc.has_errors:
+        fail_accumulated(w, acc)
     write(w / "patent_family_map.json", result)
     trace(w, "patent_family_map", inv, result)
     print(len(result["entities"]), "canonical")

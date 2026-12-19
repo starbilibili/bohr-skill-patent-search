@@ -9,26 +9,25 @@ python3 -B scripts/self_check.py --stdlib-only
 
 ## 操作
 
-从包根设置 S，指定三个互不重叠的目录。工单提供 case_id、queries、workflow_items、output_contract。只读原件。以下命令分段运行，三个写作步骤参见 SKILL.md 和 examples/minimal_case_replay.json，正式案例需要独立作答。
+从包根设置 S，指定三个互不重叠的目录。工单提供 case_id、queries、workflow_items、output_contract。只读原件。单入口 runner.py 状态机分段运行，进度存于 W/state.json，参见 SKILL.md；正式案例需要独立作答，examples/minimal_case_replay.json 仅作结构参考。
 
 ~~~sh
 export S="$PWD" I=/input W=/app/work O=/app/output
-cd "$S/scripts"
-python3 -B patent_corpus_inventory.py --input "$I" --case "$I/case.json" --work "$W" --output "$O"
-python3 -B inspect_patent_corpus.py --work "$W" --licenses
-# 根据清单、配置和 schema 在 W 写计划
-P="$W/search_and_family_plan.json"
-python3 -B patent_and_family_mapper.py --work "$W" --plan "$P"
-python3 -B patent_query_and_dialect_auditor.py --work "$W" --plan "$P"
-python3 -B legal_status_and_evidence_verifier.py --work "$W"
-python3 -B legal_status_and_evidence_verifier.py --work "$W" --rollback-verify
-# 根据核验结果写证据与答复
-python3 -B patent_reconciler.py --work "$W" --payload "$W/patent_search_payload.json"
-# 写 draft.md
-python3 -B contract_compiler.py --case "$I/case.json" --work "$W" --output "$O" --draft-report "$W/draft.md" --append-missing-claims
-python3 -B consistency_auditor.py --case "$I/case.json" --work "$W" --output "$O"
+python3 -B "$S/scripts/runner.py" bootstrap --work "$W" --input "$I" --output "$O"
+python3 -B "$S/scripts/runner.py" inventory --work "$W"
+python3 -B "$S/scripts/runner.py" inspect --work "$W" --licenses
+python3 -B "$S/scripts/runner.py" plan --work "$W" --emit-skeleton
+# 按本案核对 W/plan_skeleton.json 后锁定
+python3 -B "$S/scripts/runner.py" plan --work "$W" --plan "$W/plan_skeleton.json"
+python3 -B "$S/scripts/runner.py" execute --work "$W"
+# 按核验结果改写 W/payload_skeleton.json 与 W/draft.md
+python3 -B "$S/scripts/runner.py" reconcile --work "$W" --payload "$W/payload_skeleton.json"
+python3 -B "$S/scripts/runner.py" compile --work "$W"
+python3 -B "$S/scripts/runner.py" audit --work "$W"
 python3 -B -I "$O/repro_patent_search.py"
 ~~~
+
+也可一键运行 `python3 -B "$S/scripts/runner.py" run-auto --work "$W" --input "$I" --output "$O"`，或加 --resume-from 从指定步骤续跑。原分脚本 CLI 保持兼容，可逐步调用。
 
 ## 交付与复核
 

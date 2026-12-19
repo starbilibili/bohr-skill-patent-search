@@ -198,7 +198,7 @@ def check_assertions(value, v):
             check_assertions(x, v)
 
 
-def build(w, payload):
+def build(w, payload, acc=None):
     inv = inventory(w)
     snap = load(w / "family_and_license_snapshot.json")
     data = snapshot(w, snap["overlay"])
@@ -208,7 +208,15 @@ def build(w, payload):
         and v == load(w / "verified_patent_results.json"),
         "verified drift",
     )
-    check_schema(payload, "patent_search_payload")
+    if acc is None:
+        check_schema(payload, "patent_search_payload")
+    else:
+        acc.extend_from_schema_errors(
+            validate_against_contract(
+                payload, load(ROOT / "schemas/patent_search_payload.schema.json")
+            ),
+            prefix_code="PAYLOAD_SCHEMA",
+        )
     authored = {
         k: x
         for k, x in payload.items()
@@ -222,21 +230,50 @@ def build(w, payload):
             "source_fault_disclosures",
         )
     }
-    guard_disclosure([authored, data["overlay"], data["plan"]], inv, data)
-    check_assertions(authored, v)
-    claims = payload["claims"]
-    answers = payload["workflow_responses"]
-    require(
-        set(x["category"] for x in claims) == set(CATEGORIES)
-        and len({x["id"] for x in claims}) == len(claims),
-        "claim coverage",
+    sect(
+        acc,
+        lambda: guard_disclosure([authored, data["overlay"], data["plan"]], inv, data),
+        hint="Remove restricted-source field content from authored text.",
     )
-    for x in claims + answers:
-        require(x.get("text") and "\n" not in x["text"], "empty or multiline answer")
-        bind(x, data, v)
+    if acc is None:
+        check_assertions(authored, v)
+    else:
+        for k, x in authored.items():
+            sect(acc, lambda x=x: check_assertions(x, v), path=f"$.{k}",
+                 hint="Assertions must match verified entity fields exactly.")
+    claims = payload.get("claims") or []
+    answers = payload.get("workflow_responses") or []
+    if acc is None:
+        require(
+            set(x["category"] for x in claims) == set(CATEGORIES)
+            and len({x["id"] for x in claims}) == len(claims),
+            "claim coverage",
+        )
+    else:
+        missing = sorted(set(CATEGORIES) - {x.get("category") for x in claims})
+        acc.check(not missing, "CLAIM_COVERAGE",
+                  "claim coverage missing: " + ", ".join(missing), path="$.claims",
+                  fix_hint="Add one claim per required category.")
+        ids = [x.get("id") for x in claims]
+        acc.check(len(set(ids)) == len(ids), "CLAIM_COVERAGE",
+                  "duplicate claim ids", path="$.claims",
+                  fix_hint="Use unique claim ids C1..C6.")
+    for i, x in enumerate(claims + answers):
+        field = "claims" if i < len(claims) else "workflow_responses"
+        idx = i if i < len(claims) else i - len(claims)
+
+        def check_item(x=x):
+            require(x.get("text") and "\n" not in x["text"], "empty or multiline answer")
+            bind(x, data, v)
+
+        sect(acc, check_item, path=f"$.{field}[{idx}]",
+             hint="Bind each item to a real evidence_anchor and exact evidence_quote from verified records.")
     for q in many(inv["workflow_items"]):
         k = q.get("id", q.get("item_id")) if isinstance(q, dict) else q
-        require(any(x.get("item_id") == k for x in answers), "workflow gap")
+        sect(acc, lambda k=k: require(any(x.get("item_id") == k for x in answers),
+                                      "workflow gap " + str(k)),
+             path="$.workflow_responses",
+             hint="Answer every case workflow item with its item_id.")
     for k in (
         "patent_family_summaries",
         "claim_version_records",
@@ -246,46 +283,69 @@ def build(w, payload):
         "source_fault_disclosures",
     ):
         actual = v["source_health_and_faults" if k == "source_fault_disclosures" else k]
-        proposed = payload[k]
+        proposed = payload.get(k)
         if proposed == "$verified":
             continue
-        require(
-            isinstance(proposed, list) and len(proposed) == len(actual), k + " coverage"
-        )
-        for x, y in zip(proposed, actual):
+
+        def check_array(proposed=proposed, actual=actual, k=k):
             require(
-                x and all(t in y and y[t] == b for t, b in x.items()),
-                "inconsistent " + k,
+                isinstance(proposed, list) and len(proposed) == len(actual),
+                k + " coverage",
             )
-    require(
-        payload["uncertainty"] and not overclaim_scan(authored),
-        "empty uncertainty or overreach",
-    )
+            for x, y in zip(proposed, actual):
+                require(
+                    x and all(t in y and y[t] == b for t, b in x.items()),
+                    "inconsistent " + k,
+                )
+
+        sect(acc, check_array, path=f"$.{k}",
+             hint='Use "$verified" or copy verified rows without redefining fields.')
+    sect(acc, lambda: require(payload.get("uncertainty"), "empty uncertainty or overreach"),
+         path="$.uncertainty", hint="List honest observation limits in uncertainty.")
+    sect(acc, lambda: require(not overclaim_scan(authored), "empty uncertainty or overreach"),
+         hint="Remove FTO/infringement/exhaustiveness claims from authored text.")
     counts = v["conservation_summary"]
-    check_values(payload, counts)
-    verify_patent_numbers(
-        authored, counts, [x["evidence_quote"] for x in claims + answers]
-    )
+    quotes = [x.get("evidence_quote") for x in claims + answers]
+    if acc is None:
+        check_values(payload, counts)
+        verify_patent_numbers(authored, counts, quotes)
+    else:
+        for k, x in payload.items():
+            sect(acc, lambda x=x: check_values(x, counts), path=f"$.{k}",
+                 hint="Never redefine machine counts; keep conservation values intact.")
+        for k, x in authored.items():
+            sect(acc, lambda x=x: verify_patent_numbers(x, counts, quotes), path=f"$.{k}",
+                 hint="Remove or correct unverified totals/metrics in authored text.")
     for text in prose(authored):
         for m in re.finditer(
             r"\b(CW\d+)\b.{0,15}?(?:现行有效|当前有效|granted_active_verified)",
             text,
             re.I,
         ):
-            require(
-                any(
-                    e["canonical_work_id"] == m[1]
-                    and e["legal_status"] == "granted_active_verified"
-                    for e in v["legal_status_assessments"]
+            sect(
+                acc,
+                lambda m=m: require(
+                    any(
+                        e["canonical_work_id"] == m[1]
+                        and e["legal_status"] == "granted_active_verified"
+                        for e in v["legal_status_assessments"]
+                    ),
+                    "unsupported status " + m[1],
                 ),
-                "unsupported status",
+                hint="Only assert active status for officially verified entities.",
             )
     if v["partial_required"]:
-        require(
-            payload.get("status", "partial") == "partial"
-            and payload["contract_values"].get("status", "partial") == "partial",
-            "complete unsupported",
+        sect(
+            acc,
+            lambda: require(
+                payload.get("status", "partial") == "partial"
+                and payload.get("contract_values", {}).get("status", "partial") == "partial",
+                "complete unsupported",
+            ),
+            hint="Keep status partial while real coverage gaps remain.",
         )
+    if acc is not None and acc.has_errors:
+        return None
     out = {
         **v,
         "claims": claims,
@@ -302,8 +362,6 @@ def build(w, payload):
         "source_fault_disclosures": data["faults"],
     }
     return out
-
-
 def snippet(v):
     return (
         "\n".join(
@@ -318,7 +376,10 @@ def main():
     a = parser("payload").parse_args()
     w = a.work
     p = load(a.payload)
-    v = build(w, p)
+    acc = ErrorAccumulator("patent_reconciler")
+    v = build(w, p, acc)
+    if acc.has_errors:
+        fail_accumulated(w, acc)
     write(w / "patent_search_payload.json", p)
     write(w / "reconciled_patent_search.json", v)
     write(w / "verified_patent_snippet.md", snippet(v))

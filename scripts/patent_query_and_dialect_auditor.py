@@ -230,50 +230,108 @@ def screen(mapping, rows, plan):
 # END PORTABLE
 
 
-def lock(w, plan):
+def lock(w, plan, acc=None):
     inv = inventory(w)
     m = load(w / "patent_family_map.json")
-    check_schema(plan, "search_and_family_plan")
+
+    def chk(ok, msg, path="$", hint=""):
+        if acc is None:
+            require(ok, msg)
+            return True
+        return acc.check(bool(ok), "PLAN_VALIDATION", msg, path=path, fix_hint=hint)
+
+    if acc is None:
+        check_schema(plan, "search_and_family_plan")
+    else:
+        acc.extend_from_schema_errors(
+            validate_against_contract(
+                plan, load(ROOT / "schemas/search_and_family_plan.schema.json")
+            ),
+            prefix_code="PLAN_SCHEMA",
+        )
     events = lines(w / "tool_trace.jsonl")
-    require(
-        next(e for e in events if e["tool"] == "patent_corpus_inventory")[
-            "output_sha256"
-        ]
-        == digest(inv),
-        "inventory drift",
+    sect(
+        acc,
+        lambda: require(
+            next(e for e in events if e["tool"] == "patent_corpus_inventory")[
+                "output_sha256"
+            ]
+            == digest(inv),
+            "inventory drift",
+        ),
+        hint="Re-run patent_corpus_inventory on the unchanged inputs.",
     )
-    require(map_records(inv["records"]) == m, "family drift")
-    require(
-        plan["dual_track_dialect_mappings"] == RULES["dialects"]
-        and plan["family_policy"] == RULES["family_policy"]
-        and plan["date_field_isolation"] == RULES["dates"],
-        "dialect/family/date policy",
+    sect(acc, lambda: require(map_records(inv["records"]) == m, "family drift"),
+         hint="Re-run patent_and_family_mapper before auditing the plan.")
+    chk(
+        plan.get("dual_track_dialect_mappings") == RULES["dialects"],
+        "dialect/family/date policy: dual_track_dialect_mappings",
+        "$.dual_track_dialect_mappings",
+        "Copy dialects verbatim from config/patent_family_and_license_rules.yaml.",
     )
-    require(
-        all(plan["non_overreach_locks"].get(k) is True for k in RULES["locks"]),
-        "missing locks",
+    chk(
+        plan.get("family_policy") == RULES["family_policy"],
+        "dialect/family/date policy: family_policy",
+        "$.family_policy",
+        "Copy family_policy verbatim from the rules config.",
     )
-    require(
+    chk(
+        plan.get("date_field_isolation") == RULES["dates"],
+        "dialect/family/date policy: date_field_isolation",
+        "$.date_field_isolation",
+        "Copy the four date fields verbatim from the rules config.",
+    )
+    locks = plan.get("non_overreach_locks") or {}
+    for k in RULES["locks"]:
+        chk(locks.get(k) is True, "missing locks: " + k,
+            "$.non_overreach_locks." + k, "Set every non_overreach lock to true.")
+    chk(
         not any(
             truth(plan.get(k))
             for k in ("allow_scraping", "bypass_paywall", "unauthorized_scraping")
         ),
         "scraping forbidden",
+        "$",
+        "Remove scraping/paywall-bypass flags from the plan.",
     )
-    ids = {q["query_id"] for q in plan["queries"]}
-    require(
-        all(
-            (q.get("query_id") or q.get("id")) in ids
-            for q in many(inv["queries"])
-            if isinstance(q, dict) and (q.get("query_id") or q.get("id"))
-        ),
-        "missing query",
+    qs = plan.get("queries") or []
+    ids = {q.get("query_id") for q in qs}
+    for q in many(inv["queries"]):
+        if isinstance(q, dict) and (q.get("query_id") or q.get("id")):
+            k = q.get("query_id") or q.get("id")
+            chk(k in ids, "missing query " + str(k), "$.queries",
+                "Add one plan query per case query_id.")
+    chk(date_ok(plan.get("as_of")), "register window: as_of", "$.as_of",
+        "Use the case verification date in ISO format.")
+    chk(
+        0 <= plan.get("max_register_age_days", 30) <= 366,
+        "register window: max_register_age_days",
+        "$.max_register_age_days",
+        "Keep the register window between 0 and 366 days.",
     )
-    require(
-        date_ok(plan["as_of"]) and 0 <= plan.get("max_register_age_days", 30) <= 366,
-        "register window",
-    )
-    sources(inv["records"], plan)
+    if acc is None:
+        sources(inv["records"], plan)
+    else:
+        sect(acc, lambda: sources([], plan), path="$.source_license_grades",
+             hint="Declare each source once with retrieval date, retention and confidentiality.")
+        declared = {x.get("source") for x in plan.get("source_license_grades") or []}
+        for i, r in enumerate(inv["records"]):
+            if r.get("corrupt"):
+                continue
+            if not chk(r["source"] in declared, "undeclared source " + str(r["source"]),
+                       f"$.records[{i}].source",
+                       "Add this source to source_license_grades with its actual rights."):
+                continue
+            sect(acc, lambda r=r: sources([r], plan), path=f"$.records[{i}]",
+                 hint="Match the declared license grade and display fields to the record.")
+    chk(len(ids) == len(qs) > 0, "distinct queries required", "$.queries",
+        "Use unique non-empty query_id values.")
+    for i, q in enumerate(qs):
+        sect(acc, lambda q=q: boolean(q["expression"], ""),
+             path=f"$.queries[{i}].expression",
+             hint="Fix Boolean syntax: quote phrases, balance parentheses, use AND/OR/NOT.")
+    if acc is not None and acc.has_errors:
+        return None
     return dict(
         rules_sha256=digest([RULES, TAX]),
         family_map_sha256=digest(m),
@@ -295,7 +353,10 @@ def main():
     a = parser("plan").parse_args()
     w = a.work
     plan = load(a.plan)
-    rules = lock(w, plan)
+    acc = ErrorAccumulator("patent_query_and_dialect_auditor")
+    rules = lock(w, plan, acc)
+    if acc.has_errors:
+        fail_accumulated(w, acc)
     write(w / "search_and_family_plan.json", plan)
     write(w / "rules_lock.json", rules)
     trace(w, "patent_query_audit", plan, rules)

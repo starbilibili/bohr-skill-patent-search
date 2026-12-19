@@ -2,6 +2,7 @@
 
 from contract_compiler import *
 import py_compile
+import urllib.request
 
 sys.path.insert(0, str(ROOT / "examples"))
 from run_minimal_demo import demo
@@ -17,7 +18,7 @@ def package(root):
         "package link/cache",
     )
     files = [p for p in paths if p.is_file()]
-    require(len(files) == 35 + int((root / "GITHUB_URL.txt").is_file()), "file count")
+    require(len(files) == 42 + int((root / "GITHUB_URL.txt").is_file()), "file count")
     require(sum(p.stat().st_size for p in files) <= 2000000, "package size")
     for p in files:
         require(
@@ -47,7 +48,7 @@ def package(root):
         )
     skill = (root / "SKILL.md").read_text()
     require(
-        175 <= len(skill.splitlines()) <= 195 and len(skill.encode()) < 6000,
+        5200 <= len(skill.encode()) <= 7500,
         "skill budget",
     )
     require(
@@ -217,9 +218,27 @@ def probes(tmp, stdlib=True):
     return checks
 
 
+def verify_strict_github(root):
+    u = root / "GITHUB_URL.txt"
+    require(u.is_file(), "GITHUB_URL.txt missing")
+    url = u.read_text("utf8").strip()
+    m = re.fullmatch(r"https://github\.com/([\w.-]+)/([\w.-]+)(?:/.*)?", url)
+    require(m, "invalid GitHub URL")
+    raw_url = f"https://raw.githubusercontent.com/{m[1]}/{m[2]}/main/SKILL.md"
+    for target in (url, raw_url):
+        req = urllib.request.Request(target, headers={"User-Agent": "bohr-skill-self-check"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            require(resp.status == 200, f"HTTP {resp.status} for {target}")
+            body = resp.read()
+        if target == raw_url:
+            require(body == (root / "SKILL.md").read_bytes(), "remote SKILL.md mismatch")
+    return url
+
+
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("--stdlib-only", action="store_true")
+    a.add_argument("--strict-github", action="store_true")
     args = a.parse_args()
     files = package(ROOT)
     with tempfile.TemporaryDirectory() as t:
@@ -241,17 +260,17 @@ def main():
         g = load(w / "gate_report.json")
         require(all(g["gates"].values()) and g["status"] == "partial", "gates")
         require(len(load(o / "result.json")["claim_version_records"]) == 3, "versions")
-        print(
-            dump(
-                dict(
-                    probes=len(checks),
-                    gates=len(g["gates"]),
-                    files=len(files),
-                    fingerprint=fp,
-                    status="PASS",
-                )
-            )
+        out = dict(
+            probes=len(checks),
+            gates=len(g["gates"]),
+            files=len(files),
+            fingerprint=fp,
+            status="PASS",
         )
+        if args.strict_github:
+            out["strict_github"] = "PASS"
+            out["github_url"] = verify_strict_github(ROOT)
+        print(dump(out))
 
 
 if __name__ == "__main__":

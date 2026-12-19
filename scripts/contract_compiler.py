@@ -2,6 +2,493 @@
 
 from patent_reconciler import *
 
+import copy
+
+RESULT_HARD_MAX_BYTES = 72_000
+RESULT_TARGET_BYTES = 68_000
+RESULT_FULL_RELPATH = "_index/result_full.json"
+CORE_KEEP_KEYS = {
+    "case_id",
+    "status",
+    "conservation_summary",
+    "summary",
+    "uncertainty",
+    "partial_required",
+    "advisory_issues",
+    "zero_hit_queries",
+    "change_records",
+}
+COMPACT_ARRAY_ORDER = (
+    "topic_search_candidates",
+    "claim_version_records",
+    "legal_status_assessments",
+    "patent_family_summaries",
+    "workflow_responses",
+    "claims",
+    "review_disagreements_and_calibrations",
+    "metric_checks",
+    "license_and_degradation_disclosures",
+    "source_fault_disclosures",
+    "source_health_and_faults",
+    "sources",
+)
+PROTECTED_STR_KEYS = {
+    "case_id",
+    "status",
+    "canonical_work_id",
+    "raw_record_id",
+    "claim_version_id",
+    "family_id",
+    "family_type",
+    "patent_number_norm",
+    "grant_number",
+    "publication_number",
+    "application_number",
+    "kind_code",
+    "number_role",
+    "patent_stage",
+    "legal_status",
+    "current_status",
+    "status_authority",
+    "license_grade",
+    "screening_decision",
+    "track",
+    "evidence_anchor",
+    "source",
+    "source_asset_id",
+    "source_version",
+    "retrieval_date",
+    "effective_date",
+    "priority_date",
+    "filing_date",
+    "publication_date",
+    "grant_date",
+    "query_id",
+    "item_id",
+    "id",
+    "category",
+    "numeric_check_status",
+    "degraded_mode",
+    "retention",
+    "confidentiality",
+    "as_of",
+    "path",
+}
+
+
+def json_utf8_bytes(obj):
+    return len((dump(obj) + "\n").encode("utf-8"))
+
+
+def max_status_bytes(obj, schema):
+    if not isinstance(obj, dict):
+        return json_utf8_bytes(obj)
+    return max(
+        json_utf8_bytes(obj),
+        json_utf8_bytes(with_status(obj, schema, True)),
+    )
+
+
+def schema_required_keys(spec, root=None, seen=None):
+    if root is None:
+        root = spec
+    if seen is None:
+        seen = set()
+    if not isinstance(spec, dict):
+        return set()
+    spec = deref(spec, root)
+    sid = id(spec)
+    if sid in seen:
+        return set()
+    seen.add(sid)
+    req = set(many(spec.get("required")))
+    for kw in ("allOf", "anyOf", "oneOf"):
+        for branch in spec.get(kw, []):
+            req |= schema_required_keys(branch, root, seen)
+    for kw in ("then", "else"):
+        if isinstance(spec.get(kw), dict):
+            req |= schema_required_keys(spec[kw], root, seen)
+    return req
+
+
+def _valid(candidate, schema, notes):
+    return not validate_against_contract(candidate, schema, list(notes))
+
+
+def _clip_text(s, limit=140):
+    if not isinstance(s, str) or len(s) <= limit:
+        return s
+    head = s[: max(1, limit - 3)].rstrip()
+    return (head if head else s[: max(1, limit - 3)]) + "..."
+
+
+def _clip_obj_strings(obj, limit=140):
+    if isinstance(obj, str):
+        return _clip_text(obj, limit)
+    if isinstance(obj, list):
+        return [_clip_obj_strings(x, limit) for x in obj]
+    if isinstance(obj, dict):
+        return {
+            k: (v if k in PROTECTED_STR_KEYS else _clip_obj_strings(v, limit))
+            for k, v in obj.items()
+        }
+    return obj
+
+
+def deduplicate_result_fields(data, schema, notes):
+    if not isinstance(data, dict):
+        return data, set()
+    multi = any(
+        isinstance(data.get(k), list) and len(data[k]) > 1
+        for k in (
+            "patent_family_summaries",
+            "topic_search_candidates",
+            "legal_status_assessments",
+            "claim_version_records",
+        )
+    )
+    if not multi and max_status_bytes(data, schema) <= RESULT_HARD_MAX_BYTES:
+        return data, set()
+
+    def strip_keys(d, arr_name, keys):
+        out = dict(d)
+        if isinstance(out.get(arr_name), list):
+            out[arr_name] = [
+                {k: v for k, v in item.items() if k not in keys}
+                if isinstance(item, dict)
+                else item
+                for item in out[arr_name]
+            ]
+        return out
+
+    plan = []
+    for arr_name in ("patent_family_summaries", "topic_search_candidates"):
+        if isinstance(data.get(arr_name), list):
+            keys = ["source_locators", "numbers"]
+            if "claim_version_records" in data:
+                keys.append("claim_versions")
+            if "legal_status_assessments" in data:
+                keys.extend(["official_events", "observed_secondary_or_historical_note"])
+            if arr_name == "patent_family_summaries" and "topic_search_candidates" in data:
+                keys.extend(["sources", "relevance_basis"])
+            plan.append((arr_name, keys))
+
+    # Fast path: remove all redundant mapper/duplicate subfields together.
+    cand = copy.deepcopy(data)
+    touched = set()
+    for arr_name, keys in plan:
+        cand = strip_keys(cand, arr_name, keys)
+        touched.add(arr_name)
+    if _valid(cand, schema, notes):
+        return cand, touched
+
+    # Conservative fallback for strict item schemas.
+    cand = copy.deepcopy(data)
+    touched = set()
+    for arr_name, keys in plan:
+        for key in keys:
+            trial = strip_keys(cand, arr_name, [key])
+            if trial != cand and _valid(trial, schema, notes):
+                cand = trial
+                touched.add(arr_name)
+    return cand, touched
+
+
+def _summarize_item(key, item):
+    if not isinstance(item, dict):
+        return item
+    if key == "patent_family_summaries":
+        keep = (
+            "canonical_work_id",
+            "family_id",
+            "family_type",
+            "track",
+            "patent_number_norm",
+            "grant_number",
+            "publication_number",
+            "application_number",
+            "kind_code",
+            "number_role",
+            "patent_stage",
+            "legal_status",
+            "current_status",
+            "status_authority",
+            "license_grade",
+            "claim_scope_non_equivalent",
+            "is_exhaustive_family",
+            "equal_claim_scope_across_family",
+            "rank",
+            "score",
+            "evidence_anchor",
+            "raw_record_ids",
+            "title",
+            "evidence_quote",
+        )
+        out = {k: item[k] for k in keep if k in item}
+        if "title" in out:
+            out["title"] = _clip_text(out["title"], 120)
+        if "evidence_quote" in out:
+            out["evidence_quote"] = _clip_text(out["evidence_quote"], 120)
+        return out
+    if key == "topic_search_candidates":
+        keep = (
+            "canonical_work_id",
+            "track",
+            "screening_decision",
+            "patent_number_norm",
+            "family_id",
+            "family_type",
+            "legal_status",
+            "license_grade",
+            "query_hits",
+            "rank",
+            "score",
+            "evidence_anchor",
+            "raw_record_ids",
+            "title",
+            "evidence_quote",
+        )
+        out = {k: item[k] for k in keep if k in item}
+        if "title" in out:
+            out["title"] = _clip_text(out["title"], 100)
+        if "evidence_quote" in out:
+            out["evidence_quote"] = _clip_text(out["evidence_quote"], 100)
+        return out
+    if key == "legal_status_assessments":
+        keep = (
+            "canonical_work_id",
+            "legal_status",
+            "current_status",
+            "status_authority",
+            "official_verification_required",
+            "effective_date",
+            "retrieval_date",
+            "lag_disclosure",
+        )
+        out = {k: item[k] for k in keep if k in item}
+        if "lag_disclosure" in out:
+            out["lag_disclosure"] = _clip_text(out["lag_disclosure"], 100)
+        return out
+    if key == "claim_version_records":
+        keep = (
+            "claim_version_id",
+            "canonical_work_id",
+            "raw_record_id",
+            "patent_number_norm",
+            "kind_code",
+            "patent_stage",
+            "license_grade",
+            "numeric_check_status",
+            "ocr_boundary_retained",
+            "overlaid_by_review",
+            "evidence_anchor",
+            "evidence_quote",
+        )
+        out = {k: item[k] for k in keep if k in item}
+        if "evidence_quote" in out:
+            out["evidence_quote"] = _clip_text(out["evidence_quote"], 100)
+        return out
+    if key in ("claims", "workflow_responses"):
+        out = dict(item)
+        for tf in ("text", "evidence_quote", "rationale"):
+            if tf in out:
+                out[tf] = _clip_text(out[tf], 140)
+        return out
+    return _clip_obj_strings(item, 140)
+
+
+def bound_result_payload(raw_result, schema, notes):
+    if not isinstance(raw_result, dict):
+        return raw_result, None
+    raw_bytes = max_status_bytes(raw_result, schema)
+    cur, compacted_keys = deduplicate_result_fields(copy.deepcopy(raw_result), schema, notes)
+    needs_archive = (
+        raw_bytes > RESULT_HARD_MAX_BYTES
+        or max_status_bytes(cur, schema) > RESULT_HARD_MAX_BYTES
+    )
+    if not needs_archive:
+        return cur, None
+
+    orig_lens = {
+        k: len(raw_result[k])
+        for k, val in raw_result.items()
+        if isinstance(val, list)
+    }
+
+    def with_ref(d, include_keys=True):
+        arrays_meta = {
+            k: {
+                "full": orig_lens[k],
+                "kept": len(d[k]),
+                "omitted": orig_lens[k] - len(d[k]),
+            }
+            for k in orig_lens
+            if k in d and isinstance(d[k], list) and len(d[k]) != orig_lens[k]
+        }
+        ref = {
+            "path": RESULT_FULL_RELPATH,
+            "full_bytes": raw_bytes,
+            "arrays": arrays_meta,
+        }
+        if include_keys and compacted_keys:
+            ref["compacted_keys"] = sorted(compacted_keys)
+        cand = {**d, "result_full_ref": ref}
+        if _valid(cand, schema, notes):
+            return cand
+        return d
+
+    def within_target(d):
+        return max_status_bytes(with_ref(d), schema) <= RESULT_TARGET_BYTES
+
+    if within_target(cur):
+        return with_ref(cur), raw_result
+
+    req_keys = schema_required_keys(schema)
+
+    # 1) Summarize non-required heavy dicts such as query_and_dialect_summary.
+    for k in list(cur):
+        if k in req_keys or k in CORE_KEEP_KEYS:
+            continue
+        if isinstance(cur[k], dict) and json_utf8_bytes(cur[k]) > 600:
+            if k == "query_and_dialect_summary":
+                summary_dict = {
+                    "as_of": cur[k].get("as_of"),
+                    "query_ids": [
+                        q.get("query_id")
+                        for q in cur[k].get("queries", [])
+                        if isinstance(q, dict) and q.get("query_id")
+                    ],
+                    "full_ref": RESULT_FULL_RELPATH,
+                }
+            else:
+                summary_dict = {
+                    "keys": sorted(cur[k])[:20],
+                    "full_ref": RESULT_FULL_RELPATH,
+                }
+            trial = {**cur, k: summary_dict}
+            if _valid(trial, schema, notes):
+                cur = trial
+                compacted_keys.add(k)
+                if within_target(cur):
+                    return with_ref(cur), raw_result
+
+    non_req_arrays = [
+        k for k in COMPACT_ARRAY_ORDER
+        if k in cur and isinstance(cur[k], list) and k not in req_keys and k not in CORE_KEEP_KEYS
+    ] + [
+        k for k in cur
+        if isinstance(cur[k], list) and k not in COMPACT_ARRAY_ORDER and k not in req_keys and k not in CORE_KEEP_KEYS
+    ]
+    req_arrays = [
+        k for k in COMPACT_ARRAY_ORDER
+        if k in cur and isinstance(cur[k], list) and k in req_keys and k not in CORE_KEEP_KEYS
+    ] + [
+        k for k in cur
+        if isinstance(cur[k], list) and k not in COMPACT_ARRAY_ORDER and k in req_keys and k not in CORE_KEEP_KEYS
+    ]
+
+    # 2) Summarize item fields in non-required large arrays.
+    for k in non_req_arrays:
+        if not cur[k]:
+            continue
+        summarized = [_summarize_item(k, x) for x in cur[k]]
+        if summarized == cur[k]:
+            continue
+        trial = {**cur, k: summarized}
+        if not _valid(trial, schema, notes):
+            clipped = [_clip_obj_strings(x, 120) for x in cur[k]]
+            if clipped == cur[k]:
+                continue
+            trial = {**cur, k: clipped}
+        if _valid(trial, schema, notes):
+            cur = trial
+            compacted_keys.add(k)
+            if within_target(cur):
+                return with_ref(cur), raw_result
+
+    # 3) Top-K slicing across non-required large arrays (preserve >=1 item before trying 0).
+    for k_limit in (20, 12, 8, 5, 3, 2, 1):
+        for k in non_req_arrays:
+            if len(cur[k]) <= k_limit:
+                continue
+            trial = {**cur, k: cur[k][:k_limit]}
+            if _valid(trial, schema, notes):
+                cur = trial
+                compacted_keys.add(k)
+                if within_target(cur):
+                    return with_ref(cur), raw_result
+
+    # 4) Fallback: summarize items and Top-K slice required large arrays if schema marked them required.
+    for k in req_arrays:
+        if not cur[k]:
+            continue
+        summarized = [_summarize_item(k, x) for x in cur[k]]
+        if summarized == cur[k]:
+            continue
+        trial = {**cur, k: summarized}
+        if not _valid(trial, schema, notes):
+            clipped = [_clip_obj_strings(x, 100) for x in cur[k]]
+            if clipped == cur[k]:
+                continue
+            trial = {**cur, k: clipped}
+        if _valid(trial, schema, notes):
+            cur = trial
+            compacted_keys.add(k)
+            if within_target(cur):
+                return with_ref(cur), raw_result
+
+    for k_limit in (20, 12, 8, 5, 3, 2, 1):
+        for k in req_arrays:
+            if len(cur[k]) <= k_limit:
+                continue
+            trial = {**cur, k: cur[k][:k_limit]}
+            if _valid(trial, schema, notes):
+                cur = trial
+                compacted_keys.add(k)
+                if within_target(cur):
+                    return with_ref(cur), raw_result
+
+    for k in non_req_arrays:
+        if not cur[k]:
+            continue
+        trial = {**cur, k: []}
+        if _valid(trial, schema, notes):
+            cur = trial
+            compacted_keys.add(k)
+            if within_target(cur):
+                return with_ref(cur), raw_result
+
+    # 5) Emergency trim on remaining oversized lists or long prose strings.
+    for k_limit in (20, 10, 5, 3, 1):
+        for k in list(cur):
+            if k in ("case_id", "status", "conservation_summary", "summary"):
+                continue
+            if isinstance(cur[k], list) and len(cur[k]) > k_limit:
+                trial = {**cur, k: cur[k][:k_limit]}
+                if _valid(trial, schema, notes):
+                    cur = trial
+                    compacted_keys.add(k)
+                    if within_target(cur):
+                        return with_ref(cur), raw_result
+
+    for str_limit in (160, 80, 40):
+        trial = {
+            k: (v if k in ("case_id", "status", "conservation_summary") else _clip_obj_strings(v, str_limit))
+            for k, v in cur.items()
+        }
+        if _valid(trial, schema, notes):
+            cur = trial
+            if within_target(cur):
+                return with_ref(cur), raw_result
+
+    cand = with_ref(cur)
+    if max_status_bytes(cand, schema) > RESULT_HARD_MAX_BYTES:
+        cand = with_ref(cur, include_keys=False)
+        if max_status_bytes(cand, schema) > RESULT_HARD_MAX_BYTES:
+            cand = cur
+    return cand, raw_result
+
+
 COLUMNS = {
     "patent_family_and_status_matrix.csv": [
         "canonical_work_id",
@@ -151,11 +638,36 @@ def project_to_contract(case, v, projection):
 
 def brief(v, success=False):
     d = v["conservation_summary"]
-    return (
-        ("complete" if success else "partial")
-        + f" · 原始 {d['total_raw_records']}，规范 {d['total_canonical_entities']}，纳入专利 {d['included_patents_count']}，论文 {d['included_papers_count']}。\n登记待核 {d['unknown_or_unverified_status_count']}，受限 {d['red_blocked_unscreenable_count']}。详见报告中的许可与证据缺口。仅限观测范围，不构成法律意见。\n"
-        + "\n".join("/app/output/" + k for k in ARTIFACTS)
-        + "\n"
+    pending = [
+        x["canonical_work_id"]
+        for x in v["legal_status_assessments"]
+        if x["legal_status"] in (UNKNOWN, CONFLICT)
+    ]
+    findings = [
+        f"原始记录 {d['total_raw_records']}，规范实体 {d['total_canonical_entities']}，"
+        f"纳入专利 {d['included_patents_count']}、论文 {d['included_papers_count']}，"
+        f"权利要求版本 {d['total_source_located_claim_versions']}。",
+        f"简单族 {d['simple_family_assigned_count']}、扩展族 {d['extended_only_family_count']}、"
+        f"孤立 {d['singleton_patent_count']}；官方核验 {d['official_verified_status_count']}，"
+        f"登记待核/冲突 {d['unknown_or_unverified_status_count'] + d['conflicting_status_count']}"
+        + (f"（{'、'.join(pending)}）" if pending else "")
+        + "。",
+        f"许可绿 {d['green_sources_count']}、黄 {d['yellow_sources_count']}、"
+        f"红 {d['red_sources_count']}；红源全文抑制，黄源限字段引用。",
+    ]
+    gaps = []
+    if v["zero_hit_queries"]:
+        gaps.append("零命中查询 " + "、".join(v["zero_hit_queries"]))
+    if pending:
+        gaps.append("登记待核实体 " + "、".join(pending))
+    if d["red_blocked_unscreenable_count"]:
+        gaps.append(f"红源阻断 {d['red_blocked_unscreenable_count']} 条无法筛选")
+    gaps.append("仅限观测范围，不构成法律意见或 FTO 结论")
+    return compile_final_reply_brief(
+        status="complete" if success else "partial",
+        deliverables=["$O/" + k for k in ARTIFACTS + EXTRAS],
+        findings=findings,
+        warnings_or_gaps=gaps,
     )
 
 
@@ -184,7 +696,7 @@ def report(v, draft, append):
                     v["query_and_dialect_summary"]["queries"],
                     "query_id expression ipc_cpc_codes assignee_terms citation_seeds",
                 ),
-                "零命中 " + dump(v["zero_hit_queries"]),
+                "零命中查询：" + ("、".join(v["zero_hit_queries"]) or "无"),
                 "## 2 号码、日期与优先权关系",
                 "仅据观测链接。不同成员或阶段的权利要求范围不能视为相同。",
                 table(
@@ -210,11 +722,19 @@ def report(v, draft, append):
                     v["license_and_degradation_disclosures"],
                     "source source_version retrieval_date license_grade degraded_mode allowed_display_fields retention confidentiality",
                 ),
-                dump(v["conservation_summary"]),
-                dump(v["source_health_and_faults"]),
+                md_table(
+                    ["守恒指标", "计数"],
+                    [[k, n] for k, n in v["conservation_summary"].items()],
+                ),
+                md_table(
+                    ["资产", "源故障"],
+                    [[x["asset_id"], x["issue"]] for x in v["source_health_and_faults"]],
+                )
+                if v["source_health_and_faults"]
+                else "无源故障。",
                 "## 6 复核清单",
-                txt(v["human_review_items"]),
-                txt(v["uncertainty"]),
+                md_bullets(v["human_review_items"] or ["无待复核动作"]),
+                md_bullets(v["uncertainty"]),
                 "不负责专利撰写、侵权判定、FTO 结论或专利价值评估，不替代专利律师，不绕过付费墙。",
                 "## 7 复算与证据链",
                 "~~~mermaid\nflowchart LR\nI[来源] --> P[专利族]\nI --> L[论文]\nP --> V[核验]\nL --> V\nV --> R[对账]\nR --> I\n~~~",
@@ -227,16 +747,35 @@ def report(v, draft, append):
     )
 
 
-def compile_batch(w, case, draft, append, projection):
-    v = build(w, load(w / "patent_search_payload.json"))
+def compile_batch(w, case, draft, append, projection, acc=None):
+    v = build(w, load(w / "patent_search_payload.json"), acc)
+    if v is None:
+        return None
     require(v == load(w / "reconciled_patent_search.json"), "reconcile drift")
-    guard_disclosure(draft, inventory(w), load(w / "family_and_license_snapshot.json"))
-    require(not overclaim_scan(draft), "draft overreach")
-    verify_patent_numbers(
-        draft, v["conservation_summary"], [x["evidence_quote"] for x in v["claims"]]
+    sect(acc, lambda: guard_disclosure(draft, inventory(w),
+                                       load(w / "family_and_license_snapshot.json")),
+         path="$.draft", hint="Remove restricted-source content from the draft.")
+    sect(acc, lambda: require(not overclaim_scan(draft), "draft overreach"),
+         path="$.draft", hint="Remove FTO/infringement/exhaustiveness claims.")
+    sect(acc, lambda: require(not has_placeholder_guard(draft), "draft placeholder token"),
+         path="$.draft", hint="Replace TODO/TBD/FIXME markers with real findings.")
+    sect(acc, lambda: require(not overclaim_guard(draft), "draft overclaim"),
+         path="$.draft", hint="Qualify causal or definitive claims in the draft.")
+    sect(
+        acc,
+        lambda: verify_patent_numbers(
+            draft, v["conservation_summary"], [x["evidence_quote"] for x in v["claims"]]
+        ),
+        path="$.draft",
+        hint="Correct or remove unverified totals/metrics in the draft.",
     )
+    if acc is not None and acc.has_errors:
+        return None
+    schema, notes = contract(case)
+    raw_result = project_to_contract(case, v, projection)
+    bounded_result, _ = bound_result_payload(raw_result, schema, notes)
     return dict(
-        result=project_to_contract(case, v, projection),
+        result=bounded_result,
         report=report(v, draft, append),
         draft=draft,
         append=append,
@@ -260,14 +799,29 @@ def main():
         if a.projection.strip().startswith("{")
         else load(a.projection)
     )
+    acc = ErrorAccumulator("contract_compiler")
     c = compile_batch(
         w,
         load(a.case),
         readable(a.draft_report).read_text() if a.draft_report else "",
         a.append_missing_claims,
         proj,
+        acc,
     )
+    if acc.has_errors:
+        fail_accumulated(w, acc)
+    case_obj = load(a.case)
+    schema, notes = contract(case_obj)
     v = load(w / "reconciled_patent_search.json")
+    raw_result = project_to_contract(case_obj, v, proj)
+    _, full_payload = bound_result_payload(raw_result, schema, notes)
+    full_path = o / RESULT_FULL_RELPATH
+    if full_payload is not None:
+        write(full_path, full_payload)
+    else:
+        full_path.unlink(missing_ok=True)
+        if full_path.parent.is_dir() and not any(full_path.parent.iterdir()):
+            full_path.parent.rmdir()
     write(w / "candidate.json", c)
     write(o / "result.json", c["result"])
     write(o / "report.md", c["report"])

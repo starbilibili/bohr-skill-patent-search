@@ -491,17 +491,36 @@ def main():
     a = p.parse_args()
     w = a.work
     inv = inventory(w)
-    rb = rollback(w, inv)
+    acc = ErrorAccumulator("legal_status_and_evidence_verifier")
+    rb = sect(acc, lambda: rollback(w, inv),
+              hint="Inputs drifted; restore the snapshot inputs or re-run inventory.")
     if a.rollback_verify:
+        if acc.has_errors:
+            fail_accumulated(w, acc)
         trace(w, "patent_rollback_verify", inv, rb, **rb)
         print(dump(rb))
         return
     overlay = load(a.review_overlay) if a.review_overlay else []
     if isinstance(overlay, dict):
         overlay = overlay.get("reviews", overlay.get("overrides", [overlay]))
-    require(not overclaim_scan(overlay), "review overreach")
-    data = snapshot(w, overlay)
-    v = verify(data)
+    sect(acc, lambda: require(not overclaim_scan(overlay), "review overreach"),
+         path="$.overlay", hint="Remove overreaching conclusions from review rationales.")
+    data = sect(acc, lambda: snapshot(w, overlay),
+                hint="Fix plan/lock drift before verification.")
+    if data is None:
+        fail_accumulated(w, acc)
+    for i, edit in enumerate(overlay):
+        sect(
+            acc,
+            lambda e=edit: verify(dict(data, overlay=[e])),
+            path=f"$.overlay[{i}]",
+            hint="Each review needs one authorized target with matching evidence_anchor and evidence_quote.",
+            code="OVERLAY_VALIDATION",
+        )
+    v = sect(acc, lambda: verify(data),
+             hint="Fix all flagged overlay edits and metric bindings.")
+    if acc.has_errors:
+        fail_accumulated(w, acc)
     data["expected_sha256"] = digest(v)
     write(w / "verified_patent_results.json", v)
     write(w / "family_and_license_snapshot.json", data)

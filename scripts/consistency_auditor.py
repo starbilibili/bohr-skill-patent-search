@@ -3,6 +3,27 @@
 from contract_compiler import *
 
 
+def partial_reasons(v):
+    reasons = []
+    if v["zero_hit_queries"]:
+        reasons.append("zero_hit_queries: " + ", ".join(v["zero_hit_queries"]))
+    for x in v["license_and_degradation_disclosures"]:
+        if x["license_grade"] != "green":
+            reasons.append(f"license_{x['license_grade']}: {x['source']}")
+    for x in v["legal_status_assessments"]:
+        if x["official_verification_required"]:
+            reasons.append("register_unverified: " + x["canonical_work_id"])
+    for w in v["topic_search_candidates"]:
+        if w["ocr_or_fault_flags"] or not w.get("evidence_anchor"):
+            reasons.append("ocr_or_anchor_gap: " + w["canonical_work_id"])
+    if v["source_health_and_faults"]:
+        reasons.append("source_faults: " + str(len(v["source_health_and_faults"])))
+    for w in v["patent_family_summaries"]:
+        if not w["claim_versions"]:
+            reasons.append("claim_versions_missing: " + w["canonical_work_id"])
+    return reasons
+
+
 def main():
     a = parser("case", "output").parse_args()
     w = a.work
@@ -89,6 +110,16 @@ def main():
             ),
             str(err[:3]) + " case_id",
         )
+        require(
+            json_utf8_bytes(proposed) <= RESULT_HARD_MAX_BYTES,
+            "result exceeds 72000 bytes",
+        )
+        ref = proposed.get("result_full_ref")
+        if isinstance(ref, dict) and ref.get("path"):
+            require(
+                (o / ref["path"]).is_file(),
+                "missing result_full archive",
+            )
 
     def fourth():
         require(
@@ -155,8 +186,8 @@ def main():
         b = readable(o / "final_reply_brief.md").read_text()
         require(
             b.strip()
-            and len(b) <= 2500
-            and len(b.encode()) <= 1000
+            and len(b) <= 2400
+            and estimate_tokens(b) <= 400
             and b in (brief(v), brief(v, True))
             and v["uncertainty"],
             "brief invalid",
@@ -173,10 +204,15 @@ def main():
         gate(n, func)
     base = c["result"]
     if latest("contract_compile").get("output_sha256") != digest(c):
-        base = project_to_contract(case, v, {})
+        base, _ = bound_result_payload(project_to_contract(case, v, {}), schema, notes)
     final = downgrade(base, schema, errors) if errors else proposed
+    if json_utf8_bytes(final) > RESULT_HARD_MAX_BYTES:
+        final, _ = bound_result_payload(final, schema, notes)
     write(o / "result.json", final)
     if not errors:
+        full_path = o / RESULT_FULL_RELPATH
+        if full_path.is_file():
+            write(full_path, with_status(load(full_path), schema, success))
         write(o / "final_reply_brief.md", brief(v, success))
     g = dict(
         gates=checks,
@@ -187,6 +223,20 @@ def main():
     )
     g["downgrade_sha256" if errors else "signed_sha256"] = digest(final)
     write(w / "gate_report.json", g)
+    write(
+        w / "partial_diagnostics.json",
+        dict(
+            stage="audit",
+            case_id=case.get("case_id"),
+            status="complete" if success and not errors else "partial",
+            blocking_issues=errors,
+            gates=checks,
+            partial_required=v["partial_required"],
+            partial_reasons=partial_reasons(v) if v["partial_required"] else [],
+            advisory_issues=notes,
+            timestamp=now(),
+        ),
+    )
     trace(
         w,
         "consistency_auditor",

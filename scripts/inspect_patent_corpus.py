@@ -9,8 +9,9 @@ def main():
         p.add_argument("--" + k, action="store_true")
     for k in ("doc", "record", "search", "regex"):
         p.add_argument("--" + k)
-    for k, d in [("limit", 20), ("offset", 0), ("max-chars", 6000)]:
+    for k, d in [("limit", 20), ("offset", 0), ("max-chars", 3200)]:
         p.add_argument("--" + k, type=int, default=d)
+    p.add_argument("--cursor")
     a = p.parse_args()
     w = a.work
     inv = inventory(w)
@@ -62,10 +63,12 @@ def main():
         items = [
             x for x in items if re.search(a.regex or re.escape(a.search), dump(x), re.I)
         ]
-    offset = max(0, a.offset)
+    cursor_offset = decode_cursor(a.cursor) if a.cursor else None
+    offset = max(0, cursor_offset if cursor_offset is not None else a.offset)
     limit = max(1, min(50, a.limit))
-    cap = min(6000, max(2, a.max_chars))
-    page = items[offset : offset + limit]
+    cap = min(3200, max(256, a.max_chars))
+    page_info = paginate_items(items, offset=offset, limit=limit, max_chars=cap)
+    page = items[page_info["offset"] : page_info["offset"] + page_info["shown"]]
     result = dict(
         retrieval_scope=dict(
             searched_assets=len(assets) - len(red),
@@ -75,7 +78,7 @@ def main():
         ),
         items=page,
         total=len(items),
-        capped=a.limit > 50 or a.max_chars > 6000,
+        capped=a.limit > 50 or a.max_chars > 3200 or page_info["truncated"],
         retrieval_diagnostics="matches" if items else "no accessible match",
         suggested_relaxations=[] if items else ["remove field filters", "try aliases"],
     )
