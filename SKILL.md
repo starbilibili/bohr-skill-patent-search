@@ -6,14 +6,11 @@ description: 专利与技术文献检索。Patent search, kind code, patent fami
 # 专利与技术文献检索
 
 只读 /input，只用本案授权材料。
-单入口 runner.py 状态机，
-每块自举 S/I/W/O。
-单回合 <= 3200 字符，
-终答 <= 400 token。
+单入口 runner.py 状态机，每块自举 S/I/W/O。
+单回合 <= 3200 字符，终答 <= 400 token。
 预算 64 req / 900s，
-失败按 fix_hint 一次修完。
-禁探 --help、禁读源码、
-禁裸 cat、禁跨块 cd。
+全程合并控制在 <= 8 条命令（0 报错）。
+禁探 --help、禁读源码、禁裸 cat、禁跨块 cd。
 
 ## 阶段一：run-auto 初算
 ~~~sh
@@ -21,26 +18,23 @@ S="${S:-/skills/weekly-skill}" I="${I:-/input}" W="${W:-/app/work}" O="${O:-/app
 python3 -B "$S/scripts/runner.py" run-auto --work "$W" --input "$I" --output "$O"
 ~~~
 缺外部依赖加 `--stdlib-only`。
-run-auto 自动完成盘点、审计、
-同族映射、登记核验、回滚复算、
-初版编译与 8 门禁签发。
-**严禁止步于初版骨架**：
-必须进入阶段二深读原件并精修。
+run-auto 自动完成盘点、
+审计、同族映射、
+登记核验、回滚复算、初版编译与 8 门禁签发。
+**严禁止步于初版骨架**：必须进入阶段二深读并精修。
 
-## 阶段二：有界深读原件
+## 阶段二：单回合合并深读原件
 ~~~sh
 S="${S:-/skills/weekly-skill}" I="${I:-/input}" W="${W:-/app/work}" O="${O:-/app/output}"; export S I W O
-python3 -B "$S/scripts/runner.py" inspect --work "$W" --task --case
-python3 -B "$S/scripts/runner.py" inspect --work "$W" --families --claims --legal
+python3 -B "$S/scripts/runner.py" inspect --work "$W" --task --case --families --claims --legal --max-chars 3200
 ~~~
-用 `--doc <asset_id>`、
-`--record <raw_id>`、`--tables`、
-`--ref-graph` 翻页核查首页 INID、
-权利要求书与对比论文。
-翻页 `--offset/--cursor/--limit`（<=50），
-`--max-chars`（<=3200）。
+如需读原件再追加 `--doc <asset_id>`
+或 `--record <raw_id>`
+（翻页 `--offset/--cursor/--limit` <=50，
+`--max-chars` <=3200）。
+多条 inspect 尽量用 `&&` 合并在 1–2 个回合内完成。
 
-## 阶段三：专利与文献方法论
+## 阶段三：专利与文献方法论（质量增益核心）
 
 ### 1. 号码、优先权链与路径
 - 区分公开号 A/A1/A2、
@@ -98,45 +92,43 @@ python3 -B "$S/scripts/runner.py" inspect --work "$W" --families --claims --lega
   非专利律师红线，输出研发情报
   与人工复核优先级清单。
 
-## 阶段四：精修对账与重签
+## 阶段四：精修 payload 与 draft.md 并一键重签
+基于 `$W/payload_skeleton.json` 与 `$W/draft.md`
+原位精修后，
+**用单条命令重算签发**（缺外部依赖加 `--stdlib-only`）：
 ~~~sh
 S="${S:-/skills/weekly-skill}" I="${I:-/input}" W="${W:-/app/work}" O="${O:-/app/output}"; export S I W O
-python3 -B "$S/scripts/runner.py" reconcile --work "$W" --payload "$W/payload_refined.json"
-python3 -B "$S/scripts/runner.py" compile --work "$W" --draft-report "$W/draft.md"
-python3 -B "$S/scripts/runner.py" audit --work "$W"
-python3 -B "$S/scripts/runner.py" inspect --work "$W" --brief
+python3 -B "$S/scripts/runner.py" run-auto --work "$W" --resume-from reconcile --payload "$W/payload_refined.json" && python3 -B "$S/scripts/runner.py" inspect --work "$W" --brief
 ~~~
-或 `runner.py run-auto --work "$W" --resume-from reconcile --payload "$W/payload_refined.json"`。
 
-**精修硬规范**：
-- `claims`（C1..C6）覆盖 6 类，
-  **按类绑定各自匹配锚点**
-  （C3 绑权利要求版本锚点、
-  C4 绑官方登记或状态锚点，
-  禁 6 条全绑同一锚点）。
-- `claims` 与 `workflow_responses`
-  须含真实专利号、日期、状态或数值
-  （单行无换行），禁留套话。
-- `uncertainty` 详列滞后天数、
-  待核 ID、同族及 OCR/红源缺口。
-- `$W/draft.md` 展开定制分析：
-  检索式逻辑、权利要求对比、
-  优先权链、状态滞后推理、
-  文献对比与复核，回指 `[C1]`..`[C6]`。
-- 纠偏写 `review_overlay.json`，
-  加 `--review-overlay` 重跑 `execute`。
-- 终答输出 `$O/final_reply_brief.md`
-  实质结论与 8 个交付路径（<=400 token）。
+**精修硬规范（严守原锚点，禁试错）**：
+- `claims`（C1..C6）覆盖 6 类，从 `$W/verified_patent_results.json`
+  选用对应类别的真实锚点与原文引句：
+  C3 选 `claim_version_records` 锚点/引句，
+  C4 选 `official_events` 或对应登记条目锚点/引句；
+  **必须原样保留库内已有 `evidence_anchor` 与 `evidence_quote`**，
+  当全案仅 1 个有效锚点时允许共享，**严禁拼接 `#CV01` 等后缀**。
+- `claims`、`workflow_responses`、`uncertainty`
+  须写入本案真实专利号、日期、状态与滞后天数（单行无换行）；
+  数字优先引用单实体属性，
+避免自行拼接“总计/合计/原始 N”触发守恒冲突。
+- `$W/draft.md` 写入定制分析：检索式逻辑、
+  权利要求特征对比、优先权链、状态滞后推理、
+  文献对比与人工复核，逐条回指 `[C1]`..`[C6]`；
+  **禁止出现 `TODO/FIXME/补充` 等占位字样**。
+- 终答仅输出 `$O/final_reply_brief.md` 实质结论、
+  关键复核要点与 8 个交付路径（<= 400 token）。
 
-## 调试与断点恢复
-- 重跑规划：`runner.py plan --work "$W" --plan "$W/plan.json"`
+## 按需使用的可选分支（常规案件勿调用）
+- 仅当抽取确有断行错位时才写 `review_overlay.json`
+  并执行 `execute --resume-from verify`
+加 `--review-overlay "$W/review_overlay.json"`。
+- 仅当 `case.json` 明确要求额外顶层映射字段时
+才使用 `--projection`。
 - 断点续跑：`runner.py run-auto --work "$W" --resume-from execute`
-- 回滚复算：`runner.py execute --work "$W" --rollback-verify`
-- 字段映射：`runner.py compile --work "$W" --projection '{"k":"$.summary"}'`
-- 异常排障：`runner.py status --work "$W"`，
-  读 `$W/gate_report.json`；
-  退出 2 按全部 `fix_hint` 修复重签，
-  内容改动从源重跑。
+- 异常排障：`runner.py status --work "$W"`
+或读 `$W/gate_report.json`；
+  退出 2 按全部 `fix_hint` 一次修完后重跑。
 
 ## 口径与异常速查
 - **字段**：公开 A/A1/A2；

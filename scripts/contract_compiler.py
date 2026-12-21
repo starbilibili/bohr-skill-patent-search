@@ -229,6 +229,11 @@ def _summarize_item(key, item):
             "equal_claim_scope_across_family",
             "rank",
             "score",
+            "doi_norm",
+            "arxiv_base_id",
+            "pmid_norm",
+            "year",
+            "surnames",
             "evidence_anchor",
             "raw_record_ids",
             "title",
@@ -766,7 +771,8 @@ def brief(v, success=False):
         + (f"（{'、'.join(pending)}）" if pending else "")
         + "。",
         f"许可绿 {d['green_sources_count']}、黄 {d['yellow_sources_count']}、"
-        f"红 {d['red_sources_count']}；红源全文抑制，黄源限字段引用。",
+        f"红 {d['red_sources_count']}；红源全文抑制，黄源限字段引用。"
+        + (" 主专利：" + "、".join(f"{x.get('patent_number_norm','')}({x.get('legal_status','')})" for x in v.get("patent_family_summaries", [])[:2]) + "。" if v.get("patent_family_summaries") else ""),
     ]
     gaps = []
     if v["zero_hit_queries"]:
