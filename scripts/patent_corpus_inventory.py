@@ -174,6 +174,141 @@ def document_groups(blocks):
         yield group
 
 
+
+MONTHS = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7,
+    "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+
+
+def _parse_bib_date(raw):
+    s = re.sub(r"\s+", " ", (raw or "").strip())
+    if not s:
+        return ""
+    m = re.search(r"\b(\d{4})[-./](\d{1,2})[-./](\d{1,2})\b", s)
+    if m:
+        try:
+            return datetime.date(int(m[1]), int(m[2]), int(m[3])).isoformat()
+        except ValueError:
+            pass
+    m = re.search(r"\b(\d{4})(\d{2})(\d{2})\b", s)
+    if m:
+        try:
+            return datetime.date(int(m[1]), int(m[2]), int(m[3])).isoformat()
+        except ValueError:
+            pass
+    m = re.search(r"\b([A-Za-z]{3,9})\s*\.?\s+(\d{1,2})\s*,?\s*(\d{4})\b", s)
+    if m:
+        mon = MONTHS.get(m[1].lower())
+        if mon:
+            try:
+                return datetime.date(int(m[3]), mon, int(m[2])).isoformat()
+            except ValueError:
+                pass
+    m = re.search(r"\b(\d{1,2})\s+([A-Za-z]{3,9})\s*\.?\s+(\d{4})\b", s)
+    if m:
+        mon = MONTHS.get(m[2].lower())
+        if mon:
+            try:
+                return datetime.date(int(m[3]), mon, int(m[1])).isoformat()
+            except ValueError:
+                pass
+    return ""
+
+
+def _norm_cls_code(raw):
+    s = re.sub(r"\s+", " ", (raw or "").strip().upper())
+    s = re.sub(r"\bH\s*[O0][IL1T]M\b", "H01M", s)
+    s = re.sub(r"\bH\s*[O0][IL1T]L\b", "H01L", s)
+    s = re.sub(r"\bC\s*25[0O]\b", "C25D", s)
+    s = re.sub(r"\bC\s*[O0][IL1]B\b", "C01B", s)
+    m = re.search(r"\b([A-H]\d{2}[A-Z])\s*(\d{1,4})\s*/\s*(\d{2,6})\b", s)
+    return f"{m[1]} {m[2]}/{m[3]}" if m else ""
+
+
+def _extract_inid_fields(body, row, country_hint=""):
+    # (21) Application number (supports spaced OCR like 16 / 151,605 or EP/CN/PCT)
+    if not row.get("application_number"):
+        app_m = re.search(
+            r"(?i)(?:\(\s*21\s*\)\s*)?(?:appl\s*\.?\s*no\s*\.?|application\s*(?:number|no\.?)?)\s*:?\s*"
+            r"((?:[A-Z]{2}\s*)?\d{2,4}\s*/\s*[\d,]+|(?:PCT/[A-Z]{2}\d{2,4}/\d+|(?:CN|EP|JP|KR)\d{6,14}(?:\.[\dX])?))",
+            body,
+        )
+        if app_m:
+            val = re.sub(r"\s+", "", app_m[1])
+            if re.match(r"^\d", val) and country_hint:
+                val = country_hint + val
+            row["application_number"] = val
+    # (22) Filing date
+    if not row.get("filing_date"):
+        m = re.search(r"(?i)\(\s*22\s*\)\s*(?:filed|filing\s*date)\s*:?\s*([^\n]+)", body)
+        if m and (d := _parse_bib_date(m[1])):
+            row["filing_date"] = d
+    # (45) Date of Patent / Grant date
+    if not row.get("grant_date"):
+        m = re.search(r"(?i)\(\s*45\s*\)\s*(?:date\s*of\s*(?:patent|grant)|published\s*grant)\s*:?\s*\*?\s*([^\n]+)", body)
+        if m and (d := _parse_bib_date(m[1])):
+            row["grant_date"] = d
+    # (43) Publication date
+    if not row.get("publication_date"):
+        m = re.search(r"(?i)\(\s*43\s*\)\s*[^\n]*?(\d{4}[-./]\d{1,2}[-./]\d{1,2}|[A-Za-z]{3,9}\s*\.?\s+\d{1,2}\s*,?\s*\d{4})", body)
+        if m and (d := _parse_bib_date(m[1])):
+            row["publication_date"] = d
+    # (65) Prior Publication Data
+    m65 = re.search(r"(?is)\(\s*65\s*\)\s*prior\s+publication\s+data\s*\n?\s*([A-Z]{2}\s*\d{4}/\d+\s*[A-Z]\d?)\s+([^\n]+)", body)
+    if m65:
+        pub_num = re.sub(r"\s+", "", m65[1])
+        if row.get("patent_number") and pub_num != re.sub(r"\s+", "", txt(row["patent_number"])):
+            row.setdefault("publication_number", pub_num)
+        if not row.get("publication_date") and (d := _parse_bib_date(m65[2])):
+            row["publication_date"] = d
+    # (30) Priority data & (62)/(60) Related U.S. Application Data
+    prios = []
+    p_dates = []
+    for m30 in re.finditer(r"(?im)\(\s*30\s*\)[^\n]*", body):
+        d = _parse_bib_date(m30[0])
+        if d:
+            p_dates.append(d)
+        for nm in re.finditer(r"\b([A-Z]{2}[\d/,.-]{6,})\b", m30[0]):
+            prios.append(nm[1])
+    for mrel in re.finditer(r"(?is)\(\s*(60|62|63)\s*\)\s*([^\n]+(?:\n(?!(?:\(\s*\d|\*\s*\)|\d+\s+Claims)).*){0,3})", body):
+        seg = " ".join(mrel[2].split())
+        d = _parse_bib_date(seg)
+        if d:
+            p_dates.append(d)
+        for am in re.finditer(r"(?i)(?:application\s*(?:no\.?|number)|pat\.?\s*no\.?)\s*(\d{2}\s*/\s*[\d,]+|[\d,]{6,})", seg):
+            num_clean = re.sub(r"\s+", "", am[1])
+            if "/" in num_clean and country_hint:
+                num_clean = country_hint + num_clean
+            elif country_hint and not num_clean.startswith(country_hint):
+                num_clean = country_hint + num_clean
+            prios.append(num_clean)
+    if prios and not row.get("priority_number") and not row.get("priority_numbers"):
+        row["priority_numbers"] = list(dict.fromkeys(prios))
+    if p_dates and not row.get("priority_date"):
+        row["priority_date"] = min(p_dates)
+    # (71)/(73) Assignee / Applicant
+    if not row.get("assignee"):
+        m73 = re.search(r"(?is)\(\s*73\s*\)\s*\)?\s*assignee\s*:\s*(.+?)(?=\s*\(\s*(?:\d{2}|\*)\s*\)|\n\(|\Z)", body)
+        m71 = re.search(r"(?is)\(\s*71\s*\)\s*\)?\s*applicant\s*:\s*(.+?)(?=\s*\(\s*(?:\d{2}|\*)\s*\)|\n\(|\Z)", body)
+        target = m73 or m71
+        if target:
+            row["assignee"] = " ".join(target[1].split()).rstrip(" .;")[:160]
+    # (51) IPC & (52)/(58) CPC
+    m51 = re.search(r"(?is)\(\s*51\s*\)\s*int\s*\.?\s*cl\s*\.?\s*(.+?)(?=\(\s*5[2-9]\s*\)|\(\s*10\s*\)|\Z)", body)
+    if m51 and not row.get("ipc"):
+        ipcs = [c for c in (_norm_cls_code(ln) for ln in m51[1].splitlines()) if c]
+        if ipcs:
+            row["ipc"] = list(dict.fromkeys(ipcs))[:12]
+    m52 = re.search(r"(?is)\(\s*52\s*\)\s*u\s*\.?\s*s\s*\.?\s*c[il]\s*\.?\s*(.+?)(?=\(\s*(?:5[68]|10)\s*\)|US0\d|\Z)", body)
+    if m52 and not row.get("cpc"):
+        cpcs = [c for c in (_norm_cls_code(seg) for seg in re.split(r"[;\n]+", m52[1])) if c]
+        if cpcs:
+            row["cpc"] = list(dict.fromkeys(cpcs))[:16]
+
+
 def document_rows(blocks):
     bridges = [b for b in blocks if b.get("members")]
     for group in document_groups(blocks):
@@ -194,6 +329,7 @@ def document_rows(blocks):
                 )
                 if application:
                     row["application_number"] = patent[1] + re.sub(r"\s+", "", application[1])
+                _extract_inid_fields(body, row, country_hint=patent[1])
                 title = re.search(
                     r"(?is)\(\s*54\s*\)\s*(?:title\s*[:：]\s*)?(.+?)"
                     r"(?=\s*\(\s*(?:\d{2}|\*)\s*\)|\n(?:abstract|claims|[a-z_]+:)|$)", body,
@@ -232,6 +368,10 @@ def document_rows(blocks):
                 )[0].strip()
                 if claim:
                     row["claim_text"] = claim
+                    tail_claims = body[m.start():]
+                    cnums = [int(n) for n in re.findall(r"(?m)^[ \t]*(?:claim\s+)?(\d{1,3})\s*[.、:：)]\s+(?=(?:an?|the|use|method|system|apparatus|process|电池|一种|根据))", tail_claims, flags=re.I)]
+                    if cnums:
+                        row.setdefault("claims_count", max(cnums))
                     if not any(quote_in_text(claim, b["text"]) for b in evidence):
                         offset = 0
                         parts = []
@@ -371,21 +511,136 @@ def parse(p, a, blocks, tables, stdlib, controls=False):
             rows.append(({"corrupt": True}, []))
             issues.append("corrupt_or_unparseable")
     elif ext == ".xml":
-        tree = ET.fromstring(s)
-        for node in tree.iter():
-            if node.tag.split("}")[-1].lower() in (
-                "record",
-                "patent",
-                "article",
-                "patent-document",
-            ):
-                row = {
-                    x.tag.split("}")[-1].replace("-", "_"): x.text
-                    for x in node.iter()
-                    if x.text and x.text.strip()
-                }
-                if IDENT.intersection(row):
-                    rows.append((row, bs))
+        try:
+            tree = ET.fromstring(s)
+        except ET.ParseError:
+            tree = None
+            issues.append("corrupt_or_unparseable")
+            rows.append(({"corrupt": True}, []))
+        if tree is not None:
+            def _local(tag):
+                return tag.split("}")[-1].lower()
+
+            def _xml_doc_id(parent):
+                if parent is None:
+                    return "", ""
+                doc = next((el for el in parent.iter() if _local(el.tag) in ("document-id", "documentid", "publicationnumber", "patentdocument")), parent)
+                vals = {}
+                for el in doc.iter():
+                    ln = _local(el.tag)
+                    t = "".join(el.itertext()).strip()
+                    if t and ln not in vals:
+                        vals[ln] = t
+                    for ak, av in el.attrib.items():
+                        vals.setdefault(_local(ak), av.strip())
+                c = vals.get("country") or vals.get("countrycode") or ""
+                num = vals.get("doc-number") or vals.get("docnumber") or vals.get("publication-number") or ""
+                k = vals.get("kind") or vals.get("kindcode") or ""
+                dt = _parse_bib_date(vals.get("date") or vals.get("publicationdate") or vals.get("filingdate") or "")
+                full = f"{c}{num}{k}" if (c and num and not num.upper().startswith(c.upper())) else (f"{num}{k}" if (num and k and not num.upper().endswith(k.upper())) else (num or ""))
+                return re.sub(r"\s+", "", full), dt
+
+            patent_tags = ("record", "patent", "article", "patent-document", "patentdocument", "us-patent-grant", "us-patent-application", "ep-patent-document", "wo-patent-document")
+            st96_map = {
+                "publicationnumber": "publication_number",
+                "applicationnumber": "application_number",
+                "grantnumber": "grant_number",
+                "patentnumber": "patent_number",
+                "inventiontitle": "title",
+                "publicationdate": "publication_date",
+                "filingdate": "filing_date",
+                "grantdate": "grant_date",
+                "prioritynumber": "priority_number",
+                "legalstatus": "legal_status",
+                "licensegrade": "license_grade",
+                "applicantname": "assignee",
+                "assigneename": "assignee",
+            }
+            covered = set()
+            for node in tree.iter():
+                if _local(node.tag) in patent_tags and id(node) not in covered:
+                    for desc in node.iter():
+                        covered.add(id(desc))
+                    row = {}
+                    for ak, av in node.attrib.items():
+                        k_attr = _local(ak).replace("-", "_")
+                        if av.strip():
+                            row[k_attr] = av.strip()
+                    for x in node.iter():
+                        tname = _local(x.tag).replace("-", "_")
+                        tname = st96_map.get(tname, tname)
+                        val = " ".join("".join(x.itertext()).split())
+                        if val and tname not in row:
+                            row[tname] = val
+                    # Structured ST.36/ST.96 bibliographic extraction
+                    pub_ref = next((el for el in node.iter() if _local(el.tag) in ("publication-reference", "publicationreference")), None)
+                    pub_num, pub_dt = _xml_doc_id(pub_ref)
+                    if pub_num:
+                        if pub_num.endswith(("B", "B1", "B2", "E", "S", "P2")):
+                            row.setdefault("grant_number", pub_num)
+                            if pub_dt:
+                                row.setdefault("grant_date", pub_dt)
+                        else:
+                            row.setdefault("publication_number", pub_num)
+                            if pub_dt:
+                                row.setdefault("publication_date", pub_dt)
+                        row.setdefault("patent_number", pub_num)
+                    app_ref = next((el for el in node.iter() if _local(el.tag) in ("application-reference", "applicationreference")), None)
+                    app_num, app_dt = _xml_doc_id(app_ref)
+                    if app_num:
+                        row.setdefault("application_number", app_num)
+                    if app_dt:
+                        row.setdefault("filing_date", app_dt)
+                    prios, pdates = [], []
+                    for pr in node.iter():
+                        if _local(pr.tag) in ("priority-claim", "priorityclaim"):
+                            pnum, pdt = _xml_doc_id(pr)
+                            if pnum:
+                                prios.append(pnum)
+                            if pdt:
+                                pdates.append(pdt)
+                    if prios:
+                        row.setdefault("priority_numbers", prios)
+                    if pdates:
+                        row.setdefault("priority_date", min(pdates))
+                    ipcs, cpcs = [], []
+                    for cl in node.iter():
+                        ln = _local(cl.tag)
+                        if ln in ("classification-ipcr", "classification-ipc", "ipc", "main-classification"):
+                            c = _norm_cls_code(" ".join(cl.itertext()))
+                            if c:
+                                ipcs.append(c)
+                        elif ln in ("classification-cpc", "cpc", "patent-classification"):
+                            c = _norm_cls_code(" ".join(cl.itertext()))
+                            if c:
+                                cpcs.append(c)
+                    if ipcs:
+                        row.setdefault("ipc", list(dict.fromkeys(ipcs)))
+                    if cpcs:
+                        row.setdefault("cpc", list(dict.fromkeys(cpcs)))
+                    if "invention_title" in row:
+                        row.setdefault("title", row["invention_title"])
+                    asg_el = next((el for el in node.iter() if _local(el.tag) in ("assignee", "applicants", "applicant")), None)
+                    if asg_el is not None and not row.get("assignee"):
+                        org = next((el for el in asg_el.iter() if _local(el.tag) in ("orgname", "name", "organizationname")), None)
+                        if org is not None and "".join(org.itertext()).strip():
+                            row["assignee"] = " ".join("".join(org.itertext()).split())[:160]
+                    abs_el = next((el for el in node.iter() if _local(el.tag) == "abstract"), None)
+                    if abs_el is not None:
+                        row["abstract"] = " ".join("".join(abs_el.itertext()).split())
+                    claims_els = [el for el in node.iter() if _local(el.tag) in ("claim", "claim-text")]
+                    if claims_els and not row.get("claim_text"):
+                        c1 = next((el for el in node.iter() if _local(el.tag) == "claim" and el.attrib.get("num", "1") == "1"), claims_els[0])
+                        row["claim_text"] = " ".join("".join(c1.itertext()).split())
+                        claim_nodes = [el for el in node.iter() if _local(el.tag) == "claim"]
+                        if claim_nodes:
+                            row.setdefault("claims_count", len(claim_nodes))
+                    if row.get("doc_number") and not ({"patent_number", "publication_number", "grant_number", "application_number"} & set(row)):
+                        c = row.get("country", "")
+                        k = row.get("kind", "")
+                        row["patent_number"] = f"{c}{row[doc_number]}{k}"
+                    if IDENT.intersection(row):
+                        rows.append((row, bs))
     else:
         rows.extend(document_rows(bs))
     if not rows and ext in (".log", ".txt", ".json", ".yaml", ".yml"):

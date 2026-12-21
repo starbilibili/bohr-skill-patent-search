@@ -31,7 +31,7 @@ YELLOW_FIELDS = (
 ).split()
 CATEGORY_TEXT = {
     "scope_and_dual_track_queries": "先按号码与同族查询，再按主题与引证双轨筛选；零命中查询已如实披露。",
-    "patent_normalization_and_family_口径": "号码按辖区与种类代码归一，简单族与扩展族仅按观测链接归并，不主张穷尽。",
+    "patent_normalization_and_family_口径": "号码按辖区与种类代码归一，简单族与扩展族仅按观测链接归并，仅据观测链接。",
     "claim_versions_and_ocr_boundaries": "权利要求版本逐条绑定原锚点与原句，OCR 与跨页边界保留待核。",
     "legal_status_and_lag_verification": "法律状态仅据官方登记快照，滞后与未知如实弃权，不推断现行效力。",
     "licensing_red_yellow_green_degradation": "红源全文抑制，黄源限字段引用，绿源按授权展示。",
@@ -209,36 +209,127 @@ def payload_prefill(ctx):
     w = ctx.work_dir
     v = load(w / "verified_patent_results.json")
     inv = load(w / "patent_inventory.json")
+    plan = load(w / "plan_locked.json") if (w / "plan_locked.json").is_file() else {}
     works = [
         x for x in v["topic_search_candidates"]
-        if x.get("evidence_anchor") and x.get("evidence_quote") and x["license_grade"] != "red"
+        if x.get("evidence_anchor") and x.get("evidence_quote") and x.get("license_grade") != "red"
     ]
-    anchor = works[0] if works else None
+    w_by_id = {x["canonical_work_id"]: x for x in works}
+    fams = [x for x in v.get("patent_family_summaries", []) if x["canonical_work_id"] in w_by_id]
+    cvs = [x for x in v.get("claim_version_records", []) if x.get("license_grade") != "red" and x.get("evidence_anchor") and x.get("evidence_quote")]
+    legals = v.get("legal_status_assessments", [])
+    lics = v.get("license_and_degradation_disclosures", [])
+    cs = v["conservation_summary"]
+    default_anchor = works[0] if works else None
 
-    def bind_pair(item):
-        if anchor:
+    def pick_anchor(cat):
+        if cat == "scope_and_dual_track_queries":
+            return next((x for x in works if x.get("matched_query_ids")), default_anchor)
+        if cat == "patent_normalization_and_family_口径":
+            return next((w_by_id[x["canonical_work_id"]] for x in fams if x.get("priority_numbers")), w_by_id[fams[0]["canonical_work_id"]] if fams else default_anchor)
+        if cat == "claim_versions_and_ocr_boundaries":
+            cv = next((c for c in cvs if c.get("ocr_boundary_retained")), cvs[0] if cvs else None)
+            if cv:
+                return dict(canonical_work_id=cv["canonical_work_id"], evidence_anchor=cv["evidence_anchor"], evidence_quote=cv["evidence_quote"])
+            return default_anchor
+        if cat == "legal_status_and_lag_verification":
+            off = next((l for l in legals if l.get("official_events") and l["canonical_work_id"] in w_by_id), None)
+            if off and off["official_events"][0].get("evidence_anchor") and off["official_events"][0].get("evidence_quote"):
+                ev0 = off["official_events"][0]
+                return dict(canonical_work_id=off["canonical_work_id"], evidence_anchor=ev0["evidence_anchor"], evidence_quote=ev0["evidence_quote"])
+            cand = next((w_by_id[l["canonical_work_id"]] for l in legals if l["canonical_work_id"] in w_by_id), None)
+            return cand or default_anchor
+        if cat == "licensing_red_yellow_green_degradation":
+            return next((x for x in works if x.get("license_grade") == "green"), default_anchor)
+        return default_anchor
+
+    def bind_to(item, src_anchor):
+        if src_anchor:
             item.update(
-                canonical_work_id=anchor["canonical_work_id"],
-                evidence_anchor=anchor["evidence_anchor"],
-                evidence_quote=anchor["evidence_quote"],
+                canonical_work_id=src_anchor["canonical_work_id"],
+                evidence_anchor=src_anchor["evidence_anchor"],
+                evidence_quote=src_anchor["evidence_quote"],
             )
         return item
 
+    q_ids = [q.get("query_id", "") for q in plan.get("queries", []) if q.get("query_id")]
+    z_hits = v.get("zero_hit_queries") or []
+    fam_sample = ", ".join(f"{x['canonical_work_id']}:{x.get('patent_number_norm','')}({'simple' if x.get('family_type')=='simple_family' else ('ext' if x.get('family_type')=='extended_only_family' else 'solo')})" for x in fams[:3]) or "无纳入专利"
+    cv_sample = ", ".join(f"{c['claim_version_id']}@{c['canonical_work_id']}" + ("[OCR边界]" if c.get("ocr_boundary_retained") else "") for c in cvs[:3]) or "无权利要求版本"
+    off_ids = [l["canonical_work_id"] for l in legals if not l.get("official_verification_required")]
+    unk_ids = [l["canonical_work_id"] for l in legals if l.get("official_verification_required")]
+    green_srcs = [l["source"] for l in lics if l.get("license_grade") == "green"]
+    yellow_srcs = [l["source"] for l in lics if l.get("license_grade") == "yellow"]
+    red_srcs = [l["source"] for l in lics if l.get("license_grade") == "red"]
+
+    def single_line(s):
+        return " ".join(str(s).split())[:160]
+
+    cat_texts = {
+        "scope_and_dual_track_queries": single_line(
+            f"执行查询 {','.join(q_ids) or 'Q01'}，纳入专利 {cs['included_patents_count']}、论文 {cs['included_papers_count']}、排除 {cs['excluded_out_of_scope_count']}、阻断 {cs['red_blocked_unscreenable_count']}；零命中：{','.join(z_hits) or '无'}。"
+        ),
+        "patent_normalization_and_family_口径": single_line(
+            f"按辖区与种类代码归一并依观测优先权聚类：{fam_sample}；简单族 {cs['simple_family_assigned_count']}、扩展族 {cs['extended_only_family_count']}、孤立 {cs['singleton_patent_count']}，仅据观测链接。"
+        ),
+        "claim_versions_and_ocr_boundaries": single_line(
+            f"提取 {cv_sample}；各成员及阶段权利要求范围互相独立，保留跨页断行与 WO 合并 OCR 边界待核。"
+        ),
+        "legal_status_and_lag_verification": single_line(
+            f"截至 {plan.get('as_of') or '检索日'}，官方核验 {','.join(off_ids) or '无'}；待核/冲突 {','.join(unk_ids) or '无'}，二手转载仅作历史线索，不推断后续效力。"
+        ),
+        "licensing_red_yellow_green_degradation": single_line(
+            f"绿源({','.join(green_srcs[:3]) or '无'})按授权展示，黄源({','.join(yellow_srcs[:3]) or '无'})限白名单字段，红源({','.join(red_srcs[:3]) or '无'})全文抑制并阻断筛选。"
+        ),
+        "conservation_and_non_fto_boundaries": single_line(
+            f"四组守恒校验通过(原始 {cs['total_raw_records']}/实体 {cs['total_canonical_entities']}/专利 {cs['included_patents_count']}/登记 {len(legals)})；本检索不构成 FTO 结论或侵权判定。"
+        ),
+    }
+
     claims = [
-        bind_pair(dict(id=f"C{i}", category=cat, text=CATEGORY_TEXT[cat]))
+        bind_to(dict(id=f"C{i}", category=cat, text=cat_texts.get(cat, CATEGORY_TEXT[cat])), pick_anchor(cat))
         for i, cat in enumerate(CATEGORIES, 1)
     ]
+
     answers = []
     for q in many(inv["workflow_items"]):
         k = q.get("id", q.get("item_id")) if isinstance(q, dict) else q
-        answers.append(bind_pair(dict(
-            item_id=str(k),
-            text="登记与版本的局限以官方快照为限，滞后与未知项如实待核。",
-        )))
+        qtext = (q.get("question", "") if isinstance(q, dict) else "").lower()
+        if any(tok in qtext for tok in ("claim", "范围", "保护", "ocr")):
+            a_src = pick_anchor("claim_versions_and_ocr_boundaries")
+            ans_txt = cat_texts["claim_versions_and_ocr_boundaries"]
+        elif any(tok in qtext for tok in ("license", "许可", "授权", "权限", "红", "黄")):
+            a_src = pick_anchor("licensing_red_yellow_green_degradation")
+            ans_txt = cat_texts["licensing_red_yellow_green_degradation"]
+        elif any(tok in qtext for tok in ("topic", "主题", "检索", "文献", "论文")):
+            a_src = pick_anchor("scope_and_dual_track_queries")
+            ans_txt = cat_texts["scope_and_dual_track_queries"]
+        elif any(tok in qtext for tok in ("family", "同族", "优先权")):
+            a_src = pick_anchor("patent_normalization_and_family_口径")
+            ans_txt = cat_texts["patent_normalization_and_family_口径"]
+        else:
+            a_src = pick_anchor("legal_status_and_lag_verification")
+            ans_txt = single_line(
+                f"已核 {','.join(off_ids) or '无'}、待核 {','.join(unk_ids) or '无'}；同族({fam_sample})及版本({cv_sample})均以观测快照为限，不推断现行效力。"
+            )
+        answers.append(bind_to(dict(item_id=str(k), text=ans_txt), a_src))
+
     review = [
-        x["canonical_work_id"]
-        for x in v["legal_status_assessments"]
+        f"核验 {x['canonical_work_id']} 官方登记实时状态（当前 {x['legal_status']}）"
+        for x in legals
         if x["official_verification_required"]
+    ]
+    if any(c.get("ocr_boundary_retained") for c in cvs):
+        review.append("人工核对保留 WOmergedOCRboundary / 跨页断词的权利要求原文边界")
+    if cs.get("red_blocked_unscreenable_count"):
+        review.append(f"补齐红源({','.join(red_srcs[:3])})授权后重新执行主题筛选")
+    if not review:
+        review.append("复查同族扩展链与检索日后登记事件变更")
+
+    unc = [
+        f"检索止于 {plan.get('as_of') or '快照检索日'}，登记待核/冲突({','.join(unk_ids) or '无'})及检索日后事件未核实。",
+        f"同族归并({fam_sample})仅据已观测链接，所见范围受限于观测链接，成员间权利要求各自独立。",
+        f"红源全文抑制({len(red_srcs)}源/{cs['red_blocked_unscreenable_count']}条阻断)及黄源限字段({len(yellow_srcs)}源)导致部分文本未全量入筛。",
     ]
     return {
         "patent_family_summaries": "$verified",
@@ -249,31 +340,58 @@ def payload_prefill(ctx):
         "source_fault_disclosures": "$verified",
         "claims": claims,
         "workflow_responses": answers,
-        "human_review_items": review + ["复查合并边界与官方登记"],
-        "uncertainty": ["观察范围有限，未覆盖实时登记与受限内容。"],
+        "human_review_items": review[:6],
+        "uncertainty": unc,
         "contract_values": {},
     }
 
 
 def write_draft_scaffold(ctx):
     w = ctx.work_dir
+    v = load(w / "verified_patent_results.json") if (w / "verified_patent_results.json").is_file() else {}
+    plan = load(w / "plan_locked.json") if (w / "plan_locked.json").is_file() else {}
     rec_path = w / "reconciled_patent_search.json"
     if rec_path.is_file():
         body = snippet(load(rec_path)).rstrip("\n")
     else:
         skel = load(w / "payload_skeleton.json")
         body = "\n".join(f"[{c['id']}] {c['text']}" for c in skel["claims"])
+    qs = plan.get("queries") or []
+    q_lines = [
+        f"- {q.get('query_id')}: 检索式 `{q.get('expression')}`；分类号={','.join(q.get('ipc_cpc_codes') or []) or '无'}；"
+        f"申请人={','.join(q.get('assignee_terms') or []) or '无'}；引证={','.join(q.get('citation_seeds') or []) or '无'}"
+        for q in qs
+    ] or ["- 按输入查询完成双轨检索与去重筛选。"]
+    fams = v.get("patent_family_summaries") or []
+    f_lines = [
+        f"- {x['canonical_work_id']} ({x.get('patent_number_norm','')}, {x.get('family_id')}/{x.get('family_type')}): "
+        f"阶段 {x.get('stage_progression') or x.get('kind_code','')}，优先权 {','.join(x.get('priority_numbers') or []) or '无'}，"
+        f"申请日 {x.get('filing_date') or '缺失'} / 授权日 {x.get('grant_date') or '未授权'}，状态 {x.get('legal_status')} [C2][C4]"
+        for x in fams[:6]
+    ] or ["- 本案无纳入专利同族。 [C2]"]
+    cvs = v.get("claim_version_records") or []
+    c_lines = [
+        f"- {c['claim_version_id']}@{c['canonical_work_id']} ({c.get('patent_number_norm','')}, {c.get('kind_code','')}): "
+        f"OCR边界={'保留' if c.get('ocr_boundary_retained') else '未见'}，锚点 {c['evidence_anchor']} [C3]"
+        for c in cvs[:6]
+    ] or ["- 本案未提取到来源定位的权利要求版本。 [C3]"]
+    z_hits = v.get("zero_hit_queries") or []
     text = "\n".join([
-        "# 专利与技术文献检索草稿",
+        "### 检索与核验综合分析",
         "",
-        "## 筛选与排序理由",
-        "补充各查询的筛选理由、排序依据与遗漏说明，逐条回指 [Cid]。",
+        "## 双轨检索式与筛选排序依据",
+        *q_lines,
+        f"- 零命中查询：{','.join(z_hits) or '无'}；专利与技术文献按查询命中、排除词、撤稿标记及授权级别分别筛除并排序。 [C1]",
         "",
-        "## 结论要点",
+        "## 号码规范化、优先权链与权利要求边界",
+        *f_lines,
+        *c_lines,
+        "",
+        "## 核心核验结论",
         body,
         "",
-        "## 局限与待核",
-        "补充登记滞后、许可降级与 OCR 边界说明；不主张穷尽，不构成法律意见。",
+        "## 登记滞后、授权降级与非 FTO 边界",
+        f"- 核验基准日 {plan.get('as_of') or '未知'}；二手聚合源仅作历史线索，不推断官方现行有效性；红源全文抑制且黄源限字段引用；本分析不构成 FTO 结论或侵权判定。 [C4][C5][C6]",
         "",
     ])
     require(not has_placeholder_guard(text), "scaffold placeholder")

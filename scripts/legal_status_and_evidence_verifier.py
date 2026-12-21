@@ -153,9 +153,20 @@ def legal(rs, work, plan):
         observed_secondary_or_historical_note=observed,
         retrieval_date=verified[-1]["retrieval_date"] if ok else None,
         effective_date=verified[-1]["effective_date"] if ok else None,
-        lag_disclosure="as of register retrieval, later events unknown"
-        if ok
-        else "historical or conflicting sources cannot establish current status",
+        lag_disclosure=(
+            (
+                f"as of register retrieval {verified[-1]['retrieval_date']} "
+                f"(lag {(ref - date_ok(verified[-1]['retrieval_date'])).days}d to as_of {plan.get('as_of')}), later events unknown"
+                if (ref and date_ok(verified[-1].get("retrieval_date")))
+                else "as of register retrieval, later events unknown"
+            )
+            if ok
+            else (
+                f"historical or conflicting sources cannot establish current status (latest observed {max((o.get('retrieval_date') or '' for o in observed), default='')})"
+                if any(o.get("retrieval_date") for o in observed)
+                else "historical or conflicting sources cannot establish current status"
+            )
+        ),
     )
 
 

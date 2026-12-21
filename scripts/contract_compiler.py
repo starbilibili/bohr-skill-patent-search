@@ -564,22 +564,24 @@ def bound_result_payload(raw_result, schema, notes, full_archive=None):
                 return cand
         return None
 
+    narrative_keys = {"claims", "workflow_responses", "uncertainty", "human_review_items"}
     for str_limit in (160, 96, 48, 24):
-        trial = {
-            k: (
-                v
-                if k in ("case_id", "status", "conservation_summary", "summary", "result_full_ref")
-                else _clip_obj_strings(v, str_limit)
-            )
-            for k, v in cur.items()
-        }
-        if _valid(trial, schema, notes):
-            cur = trial
-            if within_target(cur):
-                return with_ref(cur), archive_src
-            fitted = fit_with_ref(cur)
-            if fitted is not None:
-                return fitted, archive_src
+        for narrative_floor in ((max(120, str_limit),) if str_limit < 120 else ()) + (str_limit,):
+            trial = {
+                k: (
+                    v
+                    if k in ("case_id", "status", "conservation_summary", "summary", "result_full_ref")
+                    else _clip_obj_strings(v, narrative_floor if k in narrative_keys else str_limit)
+                )
+                for k, v in cur.items()
+            }
+            if _valid(trial, schema, notes):
+                cur = trial
+                if within_target(cur):
+                    return with_ref(cur), archive_src
+                fitted = fit_with_ref(cur)
+                if fitted is not None:
+                    return fitted, archive_src
 
     # Try dropping non-required non-essential keys if still over limit_bytes.
     for k in list(cur):
@@ -809,12 +811,26 @@ def report(v, draft, append):
                 ),
                 "零命中查询：" + ("、".join(v["zero_hit_queries"]) or "无"),
                 "## 2 号码、日期与优先权关系",
-                "仅据观测链接。不同成员或阶段的权利要求范围不能视为相同。",
+                "仅据观测链接。不同成员或阶段的权利要求范围不能视为相同。" + (
+                    " 本批专利归并概览：" + "；".join(
+                        f"{x['canonical_work_id']}({x.get('patent_number_norm','')}, {x.get('family_id','')}/{x.get('family_type','')}, "
+                        f"阶段 {x.get('stage_progression') or x.get('kind_code','')}, 优先权 {','.join(x.get('priority_numbers') or []) or '无'})"
+                        for x in v["patent_family_summaries"][:8]
+                    ) + "。"
+                    if v["patent_family_summaries"] else ""
+                ),
                 table(
                     v["patent_family_summaries"],
                     "canonical_work_id patent_number_norm kind_code stage_progression application_number priority_numbers priority_date filing_date publication_date grant_date family_id family_type",
                 ),
                 "## 3 版本与对比论文",
+                (
+                    "权利要求版本与对比文献摘要：" + "；".join(
+                        f"{x['claim_version_id']}@{x['canonical_work_id']}(OCR边界={'保留' if x.get('ocr_boundary_retained') else '未见'}, 锚点 {x['evidence_anchor']})"
+                        for x in v["claim_version_records"][:8]
+                    ) + "。"
+                    if v["claim_version_records"] else "本批未提取到独立权利要求版本。"
+                ),
                 table(
                     v["claim_version_records"],
                     "claim_version_id canonical_work_id evidence_quote evidence_anchor ocr_boundary_retained",
@@ -824,6 +840,13 @@ def report(v, draft, append):
                     "rank canonical_work_id title matched_query_ids screening_decision evidence_anchor",
                 ),
                 "## 4 登记事件与滞后",
+                (
+                    "登记核验与滞后评估：" + "；".join(
+                        f"{x['canonical_work_id']}={x['legal_status']}({x['status_authority']}, {x['lag_disclosure']})"
+                        for x in v["legal_status_assessments"][:8]
+                    ) + "。"
+                    if v["legal_status_assessments"] else "无待核登记记录。"
+                ),
                 table(
                     v["legal_status_assessments"],
                     "canonical_work_id legal_status status_authority retrieval_date effective_date lag_disclosure",
